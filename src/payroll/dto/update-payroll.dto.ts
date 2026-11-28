@@ -1,4 +1,6 @@
 import {
+  IsDateString,
+  MaxLength,
   IsString,
   IsOptional,
   IsInt,
@@ -95,4 +97,18 @@ export class UpdatePayrollDto {
   @Type(() => UpdatePayrollItemDto)
   @IsOptional()
   items?: UpdatePayrollItemDto[];
+}
+
+// Marking a payroll as paid: the day the money actually left, which is often
+// not the day somebody gets to record it
+export class PayPayrollDto {
+  @IsString()
+  @IsOptional()
+  @MaxLength(200)
+  paymentReference?: string;
+
+  // YYYY-MM-DD; today when omitted
+  @IsDateString()
+  @IsOptional()
+  paidAt?: string;
 }

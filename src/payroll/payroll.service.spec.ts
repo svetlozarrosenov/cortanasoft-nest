@@ -144,6 +144,19 @@ describe('PayrollService', () => {
       expect(result.status).toBe('PAID');
     });
 
+    it('records the day the salary was actually paid, and refuses a future day', async () => {
+      mockPrisma.payroll.findFirst.mockResolvedValue({ id: 'p1', status: 'APPROVED' });
+      mockPrisma.payroll.update.mockResolvedValue({ id: 'p1', status: 'PAID' });
+
+      await service.markAsPaid('c1', 'p1', 'ref', '2026-01-05');
+      const data = mockPrisma.payroll.update.mock.calls[0][0].data;
+      expect(data.paidAt.toISOString()).toBe('2026-01-05T00:00:00.000Z');
+      expect(data.paymentReference).toBe('ref');
+
+      const future = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+      await expect(service.markAsPaid('c1', 'p1', undefined, future)).rejects.toThrow(BadRequestException);
+    });
+
     it('should throw BadRequestException marking non-APPROVED as paid', async () => {
       mockPrisma.payroll.findFirst.mockResolvedValue({ id: 'p1', status: 'DRAFT' });
       await expect(service.markAsPaid('c1', 'p1')).rejects.toThrow(BadRequestException);

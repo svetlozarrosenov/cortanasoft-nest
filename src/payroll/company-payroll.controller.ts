@@ -14,7 +14,12 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { PayrollService } from './payroll.service';
-import { CreatePayrollDto, UpdatePayrollDto, QueryPayrollDto } from './dto';
+import {
+  CreatePayrollDto,
+  UpdatePayrollDto,
+  QueryPayrollDto,
+  PayPayrollDto,
+} from './dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
 import {
@@ -101,8 +106,18 @@ export class CompanyPayrollController {
       { header: 'Gross Salary', key: 'grossSalary', width: 15 },
       { header: 'Net Salary', key: 'netSalary', width: 15 },
       { header: 'Status', key: 'status', width: 12 },
+      { header: 'Paid On', key: 'paidAt', width: 14 },
     ];
-    const buffer = await this.exportService.generateFile(columns, data, format, 'Payroll');
+    // The payment day as a plain date in company time, not a UTC timestamp
+    const rows = data.map((row: any) => ({
+      ...row,
+      paidAt: row.paidAt
+        ? new Date(row.paidAt).toLocaleDateString('en-CA', {
+            timeZone: 'Europe/Sofia',
+          })
+        : '',
+    }));
+    const buffer = await this.exportService.generateFile(columns, rows, format, 'Payroll');
     const ext = format === 'csv' ? 'csv' : 'xlsx';
     res.set({
       'Content-Type': format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -150,9 +165,14 @@ export class CompanyPayrollController {
   markAsPaid(
     @Param('companyId') companyId: string,
     @Param('id') id: string,
-    @Body() body: { paymentReference?: string },
+    @Body() body: PayPayrollDto,
   ) {
-    return this.payrollService.markAsPaid(companyId, id, body.paymentReference);
+    return this.payrollService.markAsPaid(
+      companyId,
+      id,
+      body.paymentReference,
+      body.paidAt,
+    );
   }
 
   @Post(':id/cancel')

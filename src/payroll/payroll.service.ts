@@ -508,7 +508,21 @@ export class PayrollService {
     return updated;
   }
 
-  async markAsPaid(companyId: string, id: string, paymentReference?: string) {
+  async markAsPaid(
+    companyId: string,
+    id: string,
+    paymentReference?: string,
+    paidOn?: string,
+  ) {
+    // The payment day as entered; a payment cannot be dated in the future
+    const todayKey = new Date().toLocaleDateString('en-CA', {
+      timeZone: 'Europe/Sofia',
+    });
+    const dayKey = paidOn?.slice(0, 10);
+    if (dayKey && dayKey > todayKey) {
+      throw new BadRequestException('Датата на плащане не може да е в бъдещето');
+    }
+
     const payroll = await this.prisma.payroll.findFirst({
       where: { id, companyId },
     });
@@ -525,7 +539,11 @@ export class PayrollService {
       where: { id },
       data: {
         status: PayrollStatus.PAID,
-        paidAt: new Date(),
+        // Today → the actual moment; an earlier day → that day
+        paidAt:
+          dayKey && dayKey !== todayKey
+            ? new Date(dayKey + 'T00:00:00.000Z')
+            : new Date(),
         paymentReference,
       },
     });
