@@ -12,6 +12,7 @@ import {
   randomInt,
   KeyObject,
 } from 'crypto';
+import { Observable, Subject, filter, map } from 'rxjs';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreatePairingCodeDto, DeviceTokenDto, PairDeviceDto } from './dto';
 
@@ -99,6 +100,18 @@ export class FiscalDevicesService {
     private prisma: PrismaService,
     private jwt: JwtService,
   ) {}
+
+  // A register has just been paired; the settings page listens for it while
+  // the pairing code is on screen (server-sent events, no polling)
+  private readonly paired$ = new Subject<{ companyId: string; device: unknown }>();
+
+  /** Devices paired for this company from now on, one event each. */
+  pairedEvents(companyId: string): Observable<unknown> {
+    return this.paired$.pipe(
+      filter((event) => event.companyId === companyId),
+      map((event) => event.device),
+    );
+  }
 
   // ---- For the company's administrators ----
 
@@ -227,9 +240,13 @@ export class FiscalDevicesService {
           pairedById: pairing.createdById,
           companyId: pairing.companyId,
         },
-        select: { id: true },
+        select: { ...DEVICE_SELECT, companyId: true },
       });
     });
+
+    // Tell the open settings page; never let this get in the register's way
+    const { companyId, ...paired } = device;
+    this.paired$.next({ companyId, device: paired });
 
     return this.identity(device.id);
   }
