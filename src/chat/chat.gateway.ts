@@ -86,30 +86,51 @@ export class ChatGateway
       .map(([userId]) => userId);
   }
 
-  // Send push notification to offline participants
-  async notifyOfflineParticipants(
+  /**
+   * Hands a saved message to everybody who may still read the room: live to
+   * those connected, push to the rest. People who left the company, were
+   * deactivated or lost chat in their role get neither.
+   */
+  async deliver(
     companyId: string,
-    senderId: string,
-    senderName: string,
-    content: string,
-    participantIds: string[],
+    message: {
+      roomId: string;
+      senderId: string;
+      content: string;
+      sender: { firstName: string; lastName: string };
+    },
   ) {
-    const offlineUserIds = participantIds.filter(
-      (id) => id !== senderId && !this.isUserOnline(companyId, id),
+    const participantIds = await this.chatService.getRoomParticipantIds(
+      message.roomId,
+    );
+    const recipients = await this.chatService.chatMembers(
+      companyId,
+      participantIds,
     );
 
-    if (offlineUserIds.length === 0) return;
+    for (const participantId of recipients) {
+      const userChannel = `user:${companyId}:${participantId}`;
+      this.server.to(userChannel).emit('newMessage', message);
+      this.server.to(userChannel).emit('roomUpdated', {
+        roomId: message.roomId,
+        lastMessage: message,
+      });
+    }
+
+    const offline = recipients.filter(
+      (id) => id !== message.senderId && !this.isUserOnline(companyId, id),
+    );
+    if (offline.length === 0) return;
 
     try {
-      // Get company name for the notification
       const company = await this.chatService.getCompanyName(companyId);
-      const title = company
-        ? `${senderName} · ${company}`
-        : senderName;
-
-      await this.pushNotificationsService.sendToUsers(offlineUserIds, {
-        title,
-        body: content.length > 100 ? content.substring(0, 100) + '...' : content,
+      const senderName = `${message.sender.firstName} ${message.sender.lastName}`;
+      await this.pushNotificationsService.sendToUsers(offline, {
+        title: company ? `${senderName} · ${company}` : senderName,
+        body:
+          message.content.length > 100
+            ? message.content.substring(0, 100) + '...'
+            : message.content,
         url: `/dashboard/${companyId}`,
         tag: `chat-${companyId}`,
       });
@@ -119,13 +140,6 @@ export class ChatGateway
   }
 
   async handleConnection(client: AuthenticatedSocket) {
-    this.logger.log(`New connection attempt from ${client.id}`);
-    this.logger.log(
-      `Headers: ${JSON.stringify(client.handshake.headers.origin)}`,
-    );
-    this.logger.log(`Query: ${JSON.stringify(client.handshake.query)}`);
-    this.logger.log(`Cookies present: ${!!client.handshake.headers.cookie}`);
-
     try {
       // Extract token from auth, query, header, or cookies (in priority order)
       let token =
@@ -133,47 +147,49 @@ export class ChatGateway
         (client.handshake.query.token as string) ||
         client.handshake.headers.authorization?.replace('Bearer ', '');
 
-      this.logger.log(
-        `Token from query/auth/header: ${token ? 'present' : 'not found'}`,
-      );
-
-      // Try to extract from cookies if not found
       if (!token && client.handshake.headers.cookie) {
         const cookies = client.handshake.headers.cookie.split(';').reduce(
           (acc, cookie) => {
             const trimmed = cookie.trim();
             const eqIndex = trimmed.indexOf('=');
             if (eqIndex !== -1) {
-              const key = trimmed.substring(0, eqIndex);
-              const value = trimmed.substring(eqIndex + 1);
-              acc[key] = value;
+              acc[trimmed.substring(0, eqIndex)] = trimmed.substring(
+                eqIndex + 1,
+              );
             }
             return acc;
           },
           {} as Record<string, string>,
         );
         token = cookies['access_token'];
-        this.logger.log(
-          `Token from cookies: ${token ? 'present' : 'not found'}`,
-        );
       }
 
       if (!token) {
-        this.logger.warn('Connection rejected: No token provided');
         client.disconnect();
         return;
       }
 
-      // Verify JWT
       const payload = this.jwtService.verify(token);
-      client.userId = payload.sub;
-      client.companyId = client.handshake.query.companyId as string;
+      const companyId = client.handshake.query.companyId as string;
 
-      if (!client.companyId) {
-        this.logger.warn('Connection rejected: No companyId provided');
+      // A "log in as" session never gets into people's conversations
+      if (!companyId || payload.impersonatedBy) {
         client.disconnect();
         return;
       }
+
+      // The token alone is not enough: the person must still be an active
+      // member of this company whose role includes chat
+      if (!(await this.chatService.canUseChat(companyId, payload.sub))) {
+        client.disconnect();
+        return;
+      }
+
+      // The socket may have dropped while we were checking
+      if (client.disconnected) return;
+
+      client.userId = payload.sub;
+      client.companyId = companyId;
 
       // Join company room for broadcasts (online status, etc.)
       client.join(`company:${client.companyId}`);
@@ -199,12 +215,8 @@ export class ChatGateway
           });
         }
       }
-
-      this.logger.log(
-        `Client connected: ${client.id} (User: ${client.userId}, Company: ${client.companyId})`,
-      );
     } catch (error) {
-      this.logger.error('Connection error:', error.message);
+      this.logger.warn(`Connection rejected: ${error.message}`);
       client.disconnect();
     }
   }
@@ -226,7 +238,6 @@ export class ChatGateway
         }
       }
 
-      this.logger.log(`Client disconnected: ${client.id}`);
     }
   }
 
@@ -249,7 +260,6 @@ export class ChatGateway
     }
 
     client.join(`room:${data.roomId}`);
-    this.logger.log(`User ${client.userId} joined room ${data.roomId}`);
 
     // Mark messages as read
     await this.chatService.markAsRead(data.roomId, client.userId);
@@ -266,7 +276,6 @@ export class ChatGateway
     if (!client.userId) return;
 
     client.leave(`room:${data.roomId}`);
-    this.logger.log(`User ${client.userId} left room ${data.roomId}`);
 
     return { success: true };
   }
@@ -294,10 +303,6 @@ export class ChatGateway
       return { success: false, error: 'Message too long (max 5000 characters)' };
     }
 
-    this.logger.log(
-      `sendMessage from user ${client.userId} to room ${data.roomId}: ${trimmedContent.substring(0, 50)}`,
-    );
-
     try {
       const message = await this.chatService.sendMessage(
         client.companyId,
@@ -305,35 +310,7 @@ export class ChatGateway
         data.roomId,
         trimmedContent,
       );
-
-      this.logger.log(`Message saved with id: ${message.id}`);
-
-      // Get all participants in the room
-      const participantIds = await this.chatService.getRoomParticipantIds(
-        data.roomId,
-      );
-
-      // Send message to each participant's personal channel
-      for (const participantId of participantIds) {
-        const userChannel = `user:${client.companyId}:${participantId}`;
-        this.server.to(userChannel).emit('newMessage', message);
-        this.server.to(userChannel).emit('roomUpdated', {
-          roomId: data.roomId,
-          lastMessage: message,
-        });
-        this.logger.log(`Message sent to channel: ${userChannel}`);
-      }
-
-      // Send push notification to offline participants (with company name)
-      const senderName = `${message.sender.firstName} ${message.sender.lastName}`;
-      this.notifyOfflineParticipants(
-        client.companyId,
-        client.userId,
-        senderName,
-        trimmedContent,
-        participantIds,
-      ).catch((err) => this.logger.error('Push notify error', err));
-
+      await this.deliver(client.companyId, message);
       return { success: true, message };
     } catch (error) {
       this.logger.error('Send message error:', error.message);
@@ -347,7 +324,7 @@ export class ChatGateway
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() data: { roomId: string; isTyping: boolean },
   ) {
-    if (!client.userId) return;
+    if (!client.userId || !client.rooms.has(`room:${data.roomId}`)) return;
 
     client.to(`room:${data.roomId}`).emit('userTyping', {
       userId: client.userId,

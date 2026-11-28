@@ -12,12 +12,25 @@ import {
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
+import {
+  PermissionsGuard,
+  RequireView,
+} from '../common/guards/permissions.guard';
+import { NoImpersonationGuard } from '../common/guards/no-impersonation.guard';
 import { ChatService } from './chat.service';
 import { ChatGateway } from './chat.gateway';
 import { CreateRoomDto, SendMessageDto } from './dto';
 
 @Controller('companies/:companyId/chat')
-@UseGuards(JwtAuthGuard, CompanyAccessGuard)
+// Chat is private between colleagues: it needs the chat permission of the role
+// and is closed to "log in as" sessions.
+@UseGuards(
+  JwtAuthGuard,
+  CompanyAccessGuard,
+  PermissionsGuard,
+  NoImpersonationGuard,
+)
+@RequireView('communication', 'chat')
 export class ChatController {
   constructor(
     private chatService: ChatService,
@@ -59,7 +72,7 @@ export class ChatController {
   async getMessages(
     @Param('companyId') companyId: string,
     @Param('roomId') roomId: string,
-    @Query('page') page: string = '1',
+    @Query('before') before: string | undefined,
     @Query('limit') limit: string = '50',
     @Request() req: any,
   ) {
@@ -67,7 +80,7 @@ export class ChatController {
       companyId,
       req.user.id,
       roomId,
-      parseInt(page),
+      before || undefined,
       parseInt(limit),
     );
   }
@@ -84,31 +97,13 @@ export class ChatController {
       companyId,
       req.user.id,
       roomId,
-      dto.content,
+      dto.content.trim(),
     );
 
-    // Get all participants in the room
-    const participantIds = await this.chatService.getRoomParticipantIds(roomId);
-
-    // Send message to each participant's personal channel
-    for (const participantId of participantIds) {
-      const userChannel = `user:${companyId}:${participantId}`;
-      this.chatGateway.server.to(userChannel).emit('newMessage', message);
-      this.chatGateway.server.to(userChannel).emit('roomUpdated', {
-        roomId,
-        lastMessage: message,
-      });
-    }
-
-    // Send push notification to offline participants
-    const senderName = `${message.sender.firstName} ${message.sender.lastName}`;
-    this.chatGateway.notifyOfflineParticipants(
-      companyId,
-      req.user.id,
-      senderName,
-      dto.content,
-      participantIds,
-    );
+    // Live to connected colleagues, push to the rest; never blocks the reply
+    this.chatGateway
+      .deliver(companyId, message)
+      .catch(() => undefined);
 
     return message;
   }

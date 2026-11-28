@@ -5,12 +5,16 @@ import {
   BadRequestException,
   Logger,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { CreateRoomDto, ChatRoomType } from './dto';
+import { CreateRoomDto } from './dto';
+import { checkPermission } from '../common/guards/permissions.guard';
+import { RolePermissions } from '../common/config/permissions.config';
 
-// Message TTL in days
-const MESSAGE_TTL_DAYS = 7;
+// Messages live for 7 days: each one carries its expiry date in the database
+// and a nightly job removes the expired ones.
+export const MESSAGE_TTL_DAYS = 7;
 
 @Injectable()
 export class ChatService {
@@ -44,7 +48,7 @@ export class ChatService {
           },
         },
         messages: {
-          where: { isDeleted: false },
+          where: { isDeleted: false, ...ChatService.notExpired() },
           take: 1,
           orderBy: { createdAt: 'desc' },
           include: {
@@ -58,12 +62,29 @@ export class ChatService {
           },
         },
       },
-      orderBy: { lastMessageAt: 'desc' },
+      orderBy: [
+        { lastMessageAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'asc' },
+      ],
+    });
+
+    // Older data can hold several direct rooms for the same pair; show only
+    // the one getOrCreateDirectRoom resolves to (same ordering as above)
+    const seenPairs = new Set<string>();
+    const uniqueRooms = rooms.filter((room) => {
+      if (room.type !== 'DIRECT') return true;
+      const key = room.participants
+        .map((p) => p.userId)
+        .sort()
+        .join(':');
+      if (seenPairs.has(key)) return false;
+      seenPairs.add(key);
+      return true;
     });
 
     // Calculate unread count for each room
     return Promise.all(
-      rooms.map(async (room) => {
+      uniqueRooms.map(async (room) => {
         const participant = room.participants.find((p) => p.userId === userId);
         const unreadCount = participant?.lastReadAt
           ? await this.prisma.chatMessage.count({
@@ -72,6 +93,7 @@ export class ChatService {
                 createdAt: { gt: participant.lastReadAt },
                 senderId: { not: userId },
                 isDeleted: false,
+                ...ChatService.notExpired(),
               },
             })
           : await this.prisma.chatMessage.count({
@@ -79,6 +101,7 @@ export class ChatService {
                 roomId: room.id,
                 senderId: { not: userId },
                 isDeleted: false,
+                ...ChatService.notExpired(),
               },
             });
 
@@ -105,8 +128,26 @@ export class ChatService {
       throw new BadRequestException('Cannot create chat with yourself');
     }
 
-    // Find existing direct room
-    const existingRoom = await this.prisma.chatRoom.findFirst({
+    // The other person must be able to open the app, otherwise nobody reads it
+    if (!(await this.canUseChat(companyId, otherUserId))) {
+      throw new BadRequestException('Този човек няма достъп до чата');
+    }
+
+    // One room per pair: serialise concurrent requests for the same pair
+    const pairKey = `chat:${companyId}:${[userId, otherUserId].sort().join(':')}`;
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${pairKey}))`;
+      return this.findOrCreateDirect(tx, companyId, userId, otherUserId);
+    });
+  }
+
+  private async findOrCreateDirect(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    userId: string,
+    otherUserId: string,
+  ) {
+    const existingRoom = await tx.chatRoom.findFirst({
       where: {
         companyId,
         type: 'DIRECT',
@@ -115,6 +156,10 @@ export class ChatService {
           { participants: { some: { userId: otherUserId } } },
         ],
       },
+      orderBy: [
+        { lastMessageAt: { sort: 'desc', nulls: 'last' } },
+        { createdAt: 'asc' },
+      ],
       include: {
         participants: {
           include: {
@@ -136,7 +181,7 @@ export class ChatService {
     }
 
     // Create new direct room
-    return this.prisma.chatRoom.create({
+    return tx.chatRoom.create({
       data: {
         type: 'DIRECT',
         companyId,
@@ -205,72 +250,61 @@ export class ChatService {
     });
   }
 
-  // Get messages for a room
+  // Messages of a room, newest page first; `before` is the id of the oldest
+  // message the client already has. A cursor (not page numbers) so that
+  // messages arriving meanwhile never shift or repeat a page.
   async getMessages(
     companyId: string,
     userId: string,
     roomId: string,
-    page: number = 1,
+    before?: string,
     limit: number = 50,
   ) {
-    // Verify user is participant and room belongs to the company
-    const participant = await this.verifyParticipant(roomId, userId);
-    const roomCompanyId = await this.getRoomCompanyId(roomId);
-    if (roomCompanyId !== companyId) {
-      throw new ForbiddenException('Room does not belong to this company');
+    await this.verifyParticipant(roomId, userId);
+    await this.assertRoomInCompany(roomId, companyId);
+
+    const take = Math.min(Math.max(Number(limit) || 50, 1), 100);
+    // Expired messages are gone for the reader even before the nightly cleanup
+    const where: Prisma.ChatMessageWhereInput = {
+      roomId,
+      isDeleted: false,
+      AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] }],
+    };
+
+    if (before) {
+      const cursor = await this.prisma.chatMessage.findFirst({
+        where: { id: before, roomId },
+        select: { id: true, createdAt: true },
+      });
+      if (cursor) {
+        where.OR = [
+          { createdAt: { lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+        ];
+      }
     }
 
-    const now = new Date();
-    const [messages, total] = await Promise.all([
-      this.prisma.chatMessage.findMany({
-        where: {
-          roomId,
-          isDeleted: false,
-          // Filter out expired messages
-          OR: [
-            { expiresAt: null },
-            { expiresAt: { gt: now } },
-          ],
+    const rows = await this.prisma.chatMessage.findMany({
+      where,
+      include: {
+        sender: {
+          select: { id: true, firstName: true, lastName: true, email: true },
         },
-        include: {
-          sender: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              email: true,
-            },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      this.prisma.chatMessage.count({
-        where: {
-          roomId,
-          isDeleted: false,
-          OR: [
-            { expiresAt: null },
-            { expiresAt: { gt: now } },
-          ],
-        },
-      }),
-    ]);
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: take + 1,
+    });
+    const hasMore = rows.length > take;
+    const messages = rows.slice(0, take);
 
-    // Mark as read only on first page to avoid re-marking on pagination
-    if (page === 1) {
+    // Opening the newest page means the person is reading the room
+    if (!before) {
       await this.markAsRead(roomId, userId);
     }
 
     return {
-      data: messages.reverse(), // Return in chronological order
-      meta: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-      },
+      data: messages.reverse(), // chronological
+      meta: { limit: take, hasMore },
     };
   }
 
@@ -281,10 +315,14 @@ export class ChatService {
     roomId: string,
     content: string,
   ) {
-    // Verify user is participant
-    await this.verifyParticipant(roomId, userId);
+    if (!content || !content.trim()) {
+      throw new BadRequestException('Message cannot be empty');
+    }
 
-    // Calculate expiration date (7 days from now)
+    // Verify user is participant, and that the room is in this company
+    await this.verifyParticipant(roomId, userId);
+    await this.assertRoomInCompany(roomId, companyId);
+
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + MESSAGE_TTL_DAYS);
 
@@ -386,11 +424,16 @@ export class ChatService {
     });
   }
 
-  // Get online users in a company (for presence)
+  // Colleagues one can write to: people who can sign in and whose role has chat
   async getCompanyUsers(companyId: string) {
     const userCompanies = await this.prisma.userCompany.findMany({
-      where: { companyId },
+      where: {
+        companyId,
+        leftAt: null,
+        user: { isActive: true, loginEnabled: true },
+      },
       include: {
+        role: { select: { permissions: true } },
         user: {
           select: {
             id: true,
@@ -403,7 +446,53 @@ export class ChatService {
       },
     });
 
-    return userCompanies.filter((uc) => uc.user.isActive).map((uc) => uc.user);
+    return userCompanies
+      .filter((uc) => ChatService.roleHasChat(uc.role?.permissions))
+      .map((uc) => uc.user);
+  }
+
+  private static notExpired(): Prisma.ChatMessageWhereInput {
+    return { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] };
+  }
+
+  private static roleHasChat(permissions: unknown): boolean {
+    return checkPermission(
+      permissions as RolePermissions,
+      'communication',
+      'chat',
+      'view',
+    );
+  }
+
+  /** Active member of the company, able to sign in, with chat in the role. */
+  async canUseChat(companyId: string, userId: string): Promise<boolean> {
+    const [allowed] = await this.chatMembers(companyId, [userId]);
+    return allowed === userId;
+  }
+
+  /** Of the given users, those who may currently use chat in this company. */
+  async chatMembers(companyId: string, userIds: string[]): Promise<string[]> {
+    if (userIds.length === 0) return [];
+    const rows = await this.prisma.userCompany.findMany({
+      where: {
+        companyId,
+        userId: { in: userIds },
+        leftAt: null,
+        user: { isActive: true, loginEnabled: true },
+        company: { isActive: true },
+      },
+      select: { userId: true, role: { select: { permissions: true } } },
+    });
+    return rows
+      .filter((r) => ChatService.roleHasChat(r.role?.permissions))
+      .map((r) => r.userId);
+  }
+
+  private async assertRoomInCompany(roomId: string, companyId: string) {
+    const roomCompanyId = await this.getRoomCompanyId(roomId);
+    if (roomCompanyId !== companyId) {
+      throw new ForbiddenException('Room does not belong to this company');
+    }
   }
 
   // Helper: Verify user belongs to company
@@ -467,20 +556,13 @@ export class ChatService {
     return company?.name || null;
   }
 
-  // Cron job to clean up expired messages (runs daily at 3 AM)
+  // Nightly cleanup of expired messages (3 AM)
   @Cron(CronExpression.EVERY_DAY_AT_3AM)
   async cleanupExpiredMessages() {
-    this.logger.log('Starting cleanup of expired chat messages...');
-
     try {
       const result = await this.prisma.chatMessage.deleteMany({
-        where: {
-          expiresAt: {
-            lt: new Date(),
-          },
-        },
+        where: { expiresAt: { lt: new Date() } },
       });
-
       this.logger.log(`Cleaned up ${result.count} expired chat messages`);
     } catch (error) {
       this.logger.error('Failed to cleanup expired messages:', error);

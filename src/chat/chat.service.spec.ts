@@ -17,6 +17,7 @@ const mockPrisma = {
   },
   chatMessage: {
     findMany: jest.fn(),
+    findFirst: jest.fn(),
     findUnique: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
@@ -33,7 +34,22 @@ const mockPrisma = {
     findMany: jest.fn(),
   },
   $transaction: jest.fn(),
+  $executeRaw: jest.fn(),
 };
+
+const CHAT_ROLE = { permissions: { modules: { communication: { enabled: true, pages: { chat: { enabled: true, actions: { view: true } } } } } } };
+// Interactive transactions run against the same mock
+const passThroughTx = () =>
+  mockPrisma.$transaction.mockImplementation((arg: any) =>
+    typeof arg === 'function' ? arg(mockPrisma) : Promise.resolve(arg),
+  );
+// Everybody asked about may use chat
+const allowChat = () =>
+  mockPrisma.userCompany.findMany.mockImplementation(({ where }: any) =>
+    Promise.resolve(
+      (where.userId?.in ?? []).map((userId: string) => ({ userId, role: CHAT_ROLE })),
+    ),
+  );
 
 describe('ChatService', () => {
   let service: ChatService;
@@ -71,6 +87,29 @@ describe('ChatService', () => {
   };
 
   describe('getOrCreateDirectRoom', () => {
+    beforeEach(() => {
+      passThroughTx();
+      allowChat();
+    });
+
+    it('refuses a colleague who cannot use chat (no sign-in, left, role without chat)', async () => {
+      allowUser('u1', 'u2');
+      mockPrisma.userCompany.findMany.mockResolvedValue([]);
+      await expect(
+        service.getOrCreateDirectRoom('c1', 'u1', 'u2'),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.chatRoom.create).not.toHaveBeenCalled();
+    });
+
+    it('takes a lock per pair so two clicks cannot create two rooms', async () => {
+      allowUser('u1', 'u2');
+      mockPrisma.chatRoom.findFirst.mockResolvedValue({ id: 'r1' });
+      await service.getOrCreateDirectRoom('c1', 'u2', 'u1');
+      expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1);
+      // same key whichever of the two asks
+      expect(mockPrisma.$executeRaw.mock.calls[0][1]).toBe('chat:c1:u1:u2');
+    });
+
     it('should return existing direct room if found', async () => {
       allowUser('u1', 'u2');
       const existingRoom = {
@@ -220,25 +259,32 @@ describe('ChatService', () => {
   });
 
   describe('sendMessage', () => {
-    it('should create message with 7-day expiration', async () => {
+    it('saves the message with a 7-day expiry date', async () => {
       allowParticipant('room1', 'u1');
-      const mockMessage = {
-        id: 'msg1',
-        content: 'Hello',
-        roomId: 'room1',
-        senderId: 'u1',
-        sender: { id: 'u1', firstName: 'John' },
-      };
-      mockPrisma.$transaction.mockResolvedValue([mockMessage, {}]);
+      mockPrisma.chatRoom.findUnique.mockResolvedValue({ companyId: 'c1' });
+      mockPrisma.chatMessage.create.mockReturnValue('create-op');
+      mockPrisma.chatRoom.update.mockReturnValue('update-op');
+      mockPrisma.$transaction.mockResolvedValue([{ id: 'msg1', content: 'Hello' }, {}]);
 
       const result = await service.sendMessage('c1', 'u1', 'room1', 'Hello');
 
       expect(result.content).toBe('Hello');
-      expect(mockPrisma.$transaction).toHaveBeenCalled();
+      expect(mockPrisma.$transaction.mock.calls[0][0]).toHaveLength(2);
+      const expiresAt: Date = mockPrisma.chatMessage.create.mock.calls[0][0].data.expiresAt;
+      const days = (expiresAt.getTime() - Date.now()) / 86400000;
+      expect(days).toBeGreaterThan(6.9);
+      expect(days).toBeLessThan(7.1);
+    });
 
-      // Verify the transaction contains message create and room update
-      const transactionArgs = mockPrisma.$transaction.mock.calls[0][0];
-      expect(transactionArgs).toHaveLength(2);
+    it('refuses a room of another company', async () => {
+      allowParticipant('room1', 'u1');
+      mockPrisma.chatRoom.findUnique.mockResolvedValue({ companyId: 'c-other' });
+      await expect(service.sendMessage('c1', 'u1', 'room1', 'Hello')).rejects.toThrow(ForbiddenException);
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses an empty message', async () => {
+      await expect(service.sendMessage('c1', 'u1', 'room1', '   ')).rejects.toThrow(BadRequestException);
     });
 
     it('should throw ForbiddenException when not a participant', async () => {
@@ -251,46 +297,63 @@ describe('ChatService', () => {
   });
 
   describe('getMessages', () => {
-    it('should return paginated messages in chronological order', async () => {
+    const room = () => {
       allowParticipant('room1', 'u1');
       mockPrisma.chatRoom.findUnique.mockResolvedValue({ companyId: 'c1' });
-
-      const messages = [
-        { id: 'msg2', content: 'World', createdAt: new Date('2026-02-21T10:01:00Z') },
-        { id: 'msg1', content: 'Hello', createdAt: new Date('2026-02-21T10:00:00Z') },
-      ];
-      mockPrisma.chatMessage.findMany.mockResolvedValue(messages);
-      mockPrisma.chatMessage.count.mockResolvedValue(2);
       mockPrisma.chatRoomParticipant.updateMany.mockResolvedValue({});
+    };
 
-      const result = await service.getMessages('c1', 'u1', 'room1', 1, 50);
+    it('returns the newest page in chronological order and marks the room read', async () => {
+      room();
+      mockPrisma.chatMessage.findMany.mockResolvedValue([
+        { id: 'msg2', createdAt: new Date('2026-02-21T10:01:00Z') },
+        { id: 'msg1', createdAt: new Date('2026-02-21T10:00:00Z') },
+      ]);
 
-      // Messages should be reversed to chronological order
-      expect(result.data[0].id).toBe('msg1');
-      expect(result.data[1].id).toBe('msg2');
-      expect(result.meta.total).toBe(2);
-      expect(result.meta.totalPages).toBe(1);
-    });
+      const result = await service.getMessages('c1', 'u1', 'room1');
 
-    it('should mark as read only on first page', async () => {
-      allowParticipant('room1', 'u1');
-      mockPrisma.chatRoom.findUnique.mockResolvedValue({ companyId: 'c1' });
-      mockPrisma.chatMessage.findMany.mockResolvedValue([]);
-      mockPrisma.chatMessage.count.mockResolvedValue(0);
-      mockPrisma.chatRoomParticipant.updateMany.mockResolvedValue({});
-
-      await service.getMessages('c1', 'u1', 'room1', 1, 50);
+      expect(result.data.map((m: any) => m.id)).toEqual(['msg1', 'msg2']);
+      expect(result.meta.hasMore).toBe(false);
       expect(mockPrisma.chatRoomParticipant.updateMany).toHaveBeenCalledTimes(1);
     });
 
-    it('should NOT mark as read on subsequent pages', async () => {
-      allowParticipant('room1', 'u1');
-      mockPrisma.chatRoom.findUnique.mockResolvedValue({ companyId: 'c1' });
-      mockPrisma.chatMessage.findMany.mockResolvedValue([]);
-      mockPrisma.chatMessage.count.mockResolvedValue(100);
+    it('reports more when there are older messages than the page holds', async () => {
+      room();
+      mockPrisma.chatMessage.findMany.mockResolvedValue([{ id: 'm3' }, { id: 'm2' }, { id: 'm1' }]);
 
-      await service.getMessages('c1', 'u1', 'room1', 2, 50);
+      const result = await service.getMessages('c1', 'u1', 'room1', undefined, 2);
+
+      expect(mockPrisma.chatMessage.findMany.mock.calls[0][0].take).toBe(3);
+      expect(result.data.map((m: any) => m.id)).toEqual(['m2', 'm3']);
+      expect(result.meta.hasMore).toBe(true);
+    });
+
+    it('loads strictly older than the cursor and does not mark as read', async () => {
+      room();
+      const at = new Date('2026-02-21T10:00:00Z');
+      mockPrisma.chatMessage.findFirst.mockResolvedValue({ id: 'm5', createdAt: at });
+      mockPrisma.chatMessage.findMany.mockResolvedValue([]);
+
+      await service.getMessages('c1', 'u1', 'room1', 'm5', 50);
+
+      const where = mockPrisma.chatMessage.findMany.mock.calls[0][0].where;
+      expect(where.OR).toEqual([
+        { createdAt: { lt: at } },
+        { createdAt: at, id: { lt: 'm5' } },
+      ]);
       expect(mockPrisma.chatRoomParticipant.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('hides expired messages from the reader', async () => {
+      room();
+      mockPrisma.chatMessage.findMany.mockResolvedValue([]);
+      await service.getMessages('c1', 'u1', 'room1');
+      const where = mockPrisma.chatMessage.findMany.mock.calls[0][0].where;
+      expect(where.isDeleted).toBe(false);
+      expect(where.AND[0].OR).toEqual([
+        { expiresAt: null },
+        { expiresAt: { gt: expect.any(Date) } },
+      ]);
     });
 
     it('should throw ForbiddenException when room belongs to different company', async () => {
@@ -308,24 +371,6 @@ describe('ChatService', () => {
       await expect(
         service.getMessages('c1', 'u1', 'room1'),
       ).rejects.toThrow(ForbiddenException);
-    });
-
-    it('should filter out deleted messages', async () => {
-      allowParticipant('room1', 'u1');
-      mockPrisma.chatRoom.findUnique.mockResolvedValue({ companyId: 'c1' });
-      mockPrisma.chatMessage.findMany.mockResolvedValue([]);
-      mockPrisma.chatMessage.count.mockResolvedValue(0);
-      mockPrisma.chatRoomParticipant.updateMany.mockResolvedValue({});
-
-      await service.getMessages('c1', 'u1', 'room1');
-
-      expect(mockPrisma.chatMessage.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            isDeleted: false,
-          }),
-        }),
-      );
     });
   });
 
@@ -501,24 +546,34 @@ describe('ChatService', () => {
   });
 
   describe('getCompanyUsers', () => {
-    it('should return only active users', async () => {
+    it('asks only for people who can sign in and have not left, and drops roles without chat', async () => {
       mockPrisma.userCompany.findMany.mockResolvedValue([
-        { user: { id: 'u1', firstName: 'John', lastName: 'Doe', isActive: true } },
-        { user: { id: 'u2', firstName: 'Jane', lastName: 'Smith', isActive: false } },
-        { user: { id: 'u3', firstName: 'Bob', lastName: 'Brown', isActive: true } },
+        { role: CHAT_ROLE, user: { id: 'u1' } },
+        { role: { permissions: { modules: {} } }, user: { id: 'u2' } },
+        { role: CHAT_ROLE, user: { id: 'u3' } },
       ]);
 
       const result = await service.getCompanyUsers('c1');
 
-      expect(result).toHaveLength(2);
       expect(result.map((u: any) => u.id)).toEqual(['u1', 'u3']);
+      expect(mockPrisma.userCompany.findMany.mock.calls[0][0].where).toEqual({
+        companyId: 'c1',
+        leftAt: null,
+        user: { isActive: true, loginEnabled: true },
+      });
     });
+  });
 
-    it('should return empty array when no users', async () => {
+  describe('chatMembers', () => {
+    it('keeps only current members whose role has chat', async () => {
+      mockPrisma.userCompany.findMany.mockResolvedValue([
+        { userId: 'u1', role: CHAT_ROLE },
+        { userId: 'u2', role: { permissions: null } },
+      ]);
+      expect(await service.chatMembers('c1', ['u1', 'u2', 'gone'])).toEqual(['u1']);
+      expect(await service.canUseChat('c1', 'u1')).toBe(true);
       mockPrisma.userCompany.findMany.mockResolvedValue([]);
-
-      const result = await service.getCompanyUsers('c1');
-      expect(result).toHaveLength(0);
+      expect(await service.canUseChat('c1', 'gone')).toBe(false);
     });
   });
 
@@ -553,22 +608,16 @@ describe('ChatService', () => {
   });
 
   describe('cleanupExpiredMessages', () => {
-    it('should delete messages where expiresAt < now', async () => {
+    it('deletes the messages whose expiry date has passed', async () => {
       mockPrisma.chatMessage.deleteMany.mockResolvedValue({ count: 5 });
-
       await service.cleanupExpiredMessages();
-
       expect(mockPrisma.chatMessage.deleteMany).toHaveBeenCalledWith({
-        where: {
-          expiresAt: { lt: expect.any(Date) },
-        },
+        where: { expiresAt: { lt: expect.any(Date) } },
       });
     });
 
-    it('should handle errors gracefully', async () => {
+    it('does not throw when the cleanup fails', async () => {
       mockPrisma.chatMessage.deleteMany.mockRejectedValue(new Error('DB error'));
-
-      // Should not throw — logs error instead
       await expect(service.cleanupExpiredMessages()).resolves.not.toThrow();
     });
   });
