@@ -25,8 +25,11 @@ import {
   RequireCreate,
   RequireEdit,
   RequireDelete,
+  RequireAnyPermission,
 } from '../common/guards/permissions.guard';
 import { LeavesService } from './leaves.service';
+import { HrScopeGuard, Scope } from '../common/hr-scope/hr-scope.guard';
+import type { HrScope } from '../common/hr-scope/hr-scope.service';
 import {
   CreateLeaveDto,
   UpdateLeaveDto,
@@ -38,7 +41,7 @@ import { ExportService } from '../common/export/export.service';
 import type { ExportFormat } from '../common/export/export.service';
 
 @Controller('companies/:companyId/leaves')
-@UseGuards(JwtAuthGuard, CompanyAccessGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, CompanyAccessGuard, PermissionsGuard, HrScopeGuard)
 export class CompanyLeavesController {
   constructor(
     private leavesService: LeavesService,
@@ -52,8 +55,9 @@ export class CompanyLeavesController {
     @Param('companyId') companyId: string,
     @Body() dto: CreateLeaveDto,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
-    return this.leavesService.create(companyId, req.user.id, dto);
+    return this.leavesService.create(companyId, req.user.id, dto, scope);
   }
 
   // Get all leaves
@@ -63,16 +67,20 @@ export class CompanyLeavesController {
     @Param('companyId') companyId: string,
     @Query() query: QueryLeavesDto,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
     const viewer = await this.leavesService.buildViewer(companyId, req.user.id);
-    return this.leavesService.findAll(companyId, query, viewer);
+    return this.leavesService.findAll(companyId, query, viewer, scope);
   }
 
   // Get summary stats
   @Get('summary')
   @RequireView('hr', 'leaves')
-  async getSummary(@Param('companyId') companyId: string) {
-    return this.leavesService.getSummary(companyId);
+  async getSummary(
+    @Param('companyId') companyId: string,
+    @Scope() scope: HrScope,
+  ) {
+    return this.leavesService.getSummary(companyId, scope);
   }
 
   @Get('export')
@@ -83,12 +91,14 @@ export class CompanyLeavesController {
     @Query('format') format: ExportFormat = 'xlsx',
     @Res({ passthrough: true }) res: Response,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
     const viewer = await this.leavesService.buildViewer(companyId, req.user.id);
     const { data } = await this.leavesService.findAll(
       companyId,
       { ...query, page: 1, limit: 100000 } as any,
       viewer,
+      scope,
     );
 
     const columns = [
@@ -217,9 +227,10 @@ export class CompanyLeavesController {
     @Param('companyId') companyId: string,
     @Param('id') id: string,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
     const viewer = await this.leavesService.buildViewer(companyId, req.user.id);
-    return this.leavesService.findOne(companyId, id, viewer);
+    return this.leavesService.findOne(companyId, id, viewer, scope);
   }
 
   // Сваляне/преглед на прикачения документ
@@ -230,10 +241,11 @@ export class CompanyLeavesController {
     @Param('id') id: string,
     @Res({ passthrough: true }) res: Response,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
     const viewer = await this.leavesService.buildViewer(companyId, req.user.id);
     const { stream, contentType, fileName } =
-      await this.leavesService.getDocument(companyId, id, viewer);
+      await this.leavesService.getDocument(companyId, id, viewer, scope);
     res.set({
       'Content-Type': contentType,
       'Content-Disposition': `inline; filename="${encodeURIComponent(fileName)}"`,
@@ -241,16 +253,21 @@ export class CompanyLeavesController {
     return new StreamableFile(stream);
   }
 
-  // Update a leave request
+  // Update a pending request: the owner needs only the right to request
+  // (create); editing someone else's is checked in the service (hr.leaves edit)
   @Patch(':id')
-  @RequireEdit('hr', 'leaves')
+  @RequireAnyPermission(
+    { module: 'hr', page: 'leaves', action: 'create' },
+    { module: 'hr', page: 'leaves', action: 'edit' },
+  )
   async update(
     @Param('companyId') companyId: string,
     @Param('id') id: string,
     @Body() dto: UpdateLeaveDto,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
-    return this.leavesService.update(companyId, id, req.user.id, dto);
+    return this.leavesService.update(companyId, id, req.user.id, dto, scope);
   }
 
   // Approve a leave request
@@ -260,8 +277,9 @@ export class CompanyLeavesController {
     @Param('companyId') companyId: string,
     @Param('id') id: string,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
-    return this.leavesService.approve(companyId, id, req.user.id);
+    return this.leavesService.approve(companyId, id, req.user.id, scope);
   }
 
   // Reject a leave request
@@ -272,8 +290,9 @@ export class CompanyLeavesController {
     @Param('id') id: string,
     @Body() dto: RejectLeaveDto,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
-    return this.leavesService.reject(companyId, id, req.user.id, dto);
+    return this.leavesService.reject(companyId, id, req.user.id, dto, scope);
   }
 
   // Анулиране — всеки може да оттегли своя молба (правилата са в сървиса);
@@ -283,9 +302,10 @@ export class CompanyLeavesController {
     @Param('companyId') companyId: string,
     @Param('id') id: string,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
     const viewer = await this.leavesService.buildViewer(companyId, req.user.id);
-    return this.leavesService.cancel(companyId, id, viewer);
+    return this.leavesService.cancel(companyId, id, viewer, scope);
   }
 
   // Delete a leave request

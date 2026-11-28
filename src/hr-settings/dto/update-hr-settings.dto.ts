@@ -62,4 +62,9 @@ export class UpdateHrSettingsDto {
   @IsBoolean()
   @IsOptional()
   autoAttendanceFromSchedule?: boolean;
+
+  // "Work from home" as an absence type (opt-in)
+  @IsBoolean()
+  @IsOptional()
+  remoteWorkEnabled?: boolean;
 }

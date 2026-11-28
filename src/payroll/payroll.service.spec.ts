@@ -280,6 +280,20 @@ describe('PayrollService', () => {
       expect(r.source).toBe('attendance');
     });
 
+    it('counts approved work-from-home days as worked, once per day', async () => {
+      mockPrisma.userCompany.findFirst.mockResolvedValue({ hourlyRate: 12.5, position: null });
+      // 1 Sept has a record and is also a home day; 2–3 Sept are home days only
+      mockPrisma.attendance.findMany.mockResolvedValue([{ date: d(1) }]);
+      mockPrisma.leave.findMany.mockResolvedValue([
+        { type: 'REMOTE', startDate: d(1), endDate: d(3), halfDay: false },
+      ]);
+      const r = await service.suggest('c1', 'u1', 2026, 9);
+      expect(r.workedDays).toBe(3);
+      expect(r.remoteDays).toBe(3);
+      expect(r.leaveDays).toEqual({ vacation: 0, sick: 0, unpaid: 0, other: 0 });
+      expect(r.baseSalary).toBe(300);
+    });
+
     it('falls back to position rate, then to the contract (latest annex wins)', async () => {
       mockPrisma.userCompany.findFirst.mockResolvedValue({ hourlyRate: null, position: { hourlyRate: 10 } });
       mockPrisma.attendance.findMany.mockResolvedValue([{ date: d(1) }]);

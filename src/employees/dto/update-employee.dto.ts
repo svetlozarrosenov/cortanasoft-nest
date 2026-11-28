@@ -21,4 +21,5 @@ export class UpdateEmployeeDto extends UpdateEmployeePersonalDto {
   @Min(0)
   @IsOptional()
   hourlyRate?: number | null;
+
 }

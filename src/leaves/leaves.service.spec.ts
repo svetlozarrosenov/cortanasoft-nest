@@ -8,6 +8,7 @@ import { LeavesService } from './leaves.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { UploadsService } from '../uploads/uploads.service';
 import { PushNotificationsService } from '../push-notifications/push-notifications.service';
+import { HrScopeService } from '../common/hr-scope/hr-scope.service';
 
 const mockPrisma = {
   leave: {
@@ -110,6 +111,15 @@ describe('LeavesService', () => {
         { provide: PrismaService, useValue: mockPrisma },
         { provide: UploadsService, useValue: mockUploads },
         { provide: PushNotificationsService, useValue: mockPush },
+        // No org chart and no narrowing in these tests: everyone sees everyone
+        {
+          provide: HrScopeService,
+          useValue: {
+            loadTree: jest.fn().mockResolvedValue({ byUser: new Map(), children: new Map() }),
+            scopeIn: () => ({ all: true }),
+            managersAbove: () => [],
+          },
+        },
       ],
     }).compile();
     service = module.get<LeavesService>(LeavesService);
@@ -339,6 +349,30 @@ describe('LeavesService', () => {
       halfDay: false,
     };
 
+    it('lets HR (hr.leaves edit) correct someone else\'s pending request', async () => {
+      mockPrisma.userCompany.findUnique.mockResolvedValue({
+        id: 'uc-hr',
+        role: {
+          permissions: {
+            modules: {
+              hr: {
+                enabled: true,
+                pages: { leaves: { enabled: true, actions: { view: true, edit: true } } },
+              },
+            },
+          },
+        },
+      });
+      mockPrisma.leave.findFirst
+        .mockResolvedValueOnce({ ...pending, userId: 'other-user' })
+        .mockResolvedValue(null); // no overlap
+      mockPrisma.leave.update.mockResolvedValue({ id: 'l1', halfDay: true });
+
+      await service.update('c1', 'l1', 'hr-user', { reason: 'Fixed by HR' } as any);
+
+      expect(mockPrisma.leave.update).toHaveBeenCalled();
+    });
+
     it('should update a PENDING leave for own user', async () => {
       mockPrisma.leave.findFirst.mockResolvedValue(pending);
       mockPrisma.leave.update.mockResolvedValue({ id: 'l1', reason: 'Updated' });
@@ -453,6 +487,108 @@ describe('LeavesService', () => {
         }),
       );
       expect(mockPush.sendToUser).toHaveBeenCalled();
+    });
+  });
+
+  describe('access scope (my team only)', () => {
+    const team = { all: false as const, userIds: ['lead', 'dev1'], level: 'TEAM' as const };
+
+    it('the list is narrowed to the team, and someone outside it yields nothing', async () => {
+      mockPrisma.leave.findMany.mockResolvedValue([]);
+      mockPrisma.leave.count.mockResolvedValue(0);
+
+      await service.findAll('c1', {} as any, undefined, team);
+      expect(mockPrisma.leave.findMany.mock.calls[0][0].where.userId).toEqual({ in: ['lead', 'dev1'] });
+
+      await service.findAll('c1', { userId: 'outsider' } as any, undefined, team);
+      expect(mockPrisma.leave.findMany.mock.calls[1][0].where.userId).toEqual({ in: [] });
+
+      await service.findAll('c1', { userId: 'dev1' } as any, undefined, team);
+      expect(mockPrisma.leave.findMany.mock.calls[2][0].where.userId).toBe('dev1');
+    });
+
+    it('a request of someone outside the team cannot be opened, approved, rejected or cancelled', async () => {
+      mockPrisma.leave.findFirst.mockResolvedValue({
+        id: 'l1', userId: 'outsider', status: 'PENDING', type: 'ANNUAL',
+        startDate: new Date(FUTURE_START), endDate: new Date(FUTURE_END), halfDay: false,
+      });
+      await expect(service.findOne('c1', 'l1', undefined, team)).rejects.toThrow(NotFoundException);
+      await expect(service.approve('c1', 'l1', 'lead', team)).rejects.toThrow(NotFoundException);
+      await expect(service.reject('c1', 'l1', 'lead', { rejectionNote: 'x' }, team)).rejects.toThrow(NotFoundException);
+      await expect(service.cancel('c1', 'l1', { userId: 'lead', privileged: true }, team)).rejects.toThrow(NotFoundException);
+      expect(mockPrisma.leave.update).not.toHaveBeenCalled();
+    });
+
+    it('the counters count only the team', async () => {
+      mockPrisma.leave.count.mockResolvedValue(0);
+      await service.getSummary('c1', team);
+      for (const call of mockPrisma.leave.count.mock.calls) {
+        expect(call[0].where.userId).toEqual({ in: ['lead', 'dev1'] });
+      }
+    });
+  });
+
+  describe('work from home (REMOTE)', () => {
+    it('needs no reason or document and never touches the balance on approval', async () => {
+      mockPrisma.leave.findFirst.mockResolvedValue({
+        id: 'l1',
+        userId: 'u1',
+        status: 'PENDING',
+        type: 'REMOTE',
+        startDate: new Date(FUTURE_START),
+        endDate: new Date(FUTURE_END),
+        halfDay: false,
+      });
+      mockPrisma.leave.update.mockResolvedValue({
+        id: 'l1',
+        userId: 'u1',
+        type: 'REMOTE',
+        startDate: new Date(FUTURE_START),
+        endDate: new Date(FUTURE_END),
+      });
+
+      await service.approve('c1', 'l1', 'hr-user');
+
+      expect(mockPrisma.leaveBalance.update).not.toHaveBeenCalled();
+      expect(mockPrisma.leaveBalance.upsert).not.toHaveBeenCalled();
+    });
+
+    it('is refused while the company has not switched it on', async () => {
+      mockPrisma.leave.findFirst.mockResolvedValue(null);
+      await expect(
+        service.create('c1', 'u1', {
+          type: 'REMOTE',
+          startDate: FUTURE_START,
+          endDate: FUTURE_END,
+          days: 5,
+        } as any),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.leave.create).not.toHaveBeenCalled();
+    });
+
+    it('is created without a reason', async () => {
+      mockPrisma.hrSettings.findUnique.mockResolvedValue({
+        leaveMaxBackdateDays: 90,
+        leaveMinNoticeDays: 0,
+        remoteWorkEnabled: true,
+      });
+      mockPrisma.leave.findFirst.mockResolvedValue(null);
+      mockPrisma.leave.create.mockResolvedValue({
+        id: 'l1',
+        type: 'REMOTE',
+        startDate: new Date(FUTURE_START),
+        endDate: new Date(FUTURE_END),
+        user: { firstName: 'A', lastName: 'B' },
+      });
+
+      await expect(
+        service.create('c1', 'u1', {
+          type: 'REMOTE',
+          startDate: FUTURE_START,
+          endDate: FUTURE_END,
+          days: 5,
+        } as any),
+      ).resolves.toBeDefined();
     });
   });
 

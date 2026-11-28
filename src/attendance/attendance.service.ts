@@ -14,6 +14,12 @@ import {
 import { Prisma } from '@prisma/client';
 import { isWorkingDay } from '../leaves/working-days.util';
 import { HrSettingsService } from '../hr-settings/hr-settings.service';
+import {
+  ALL_SCOPE,
+  inScope,
+  scopeWhere,
+} from '../common/hr-scope/hr-scope.service';
+import type { HrScope } from '../common/hr-scope/hr-scope.service';
 
 /** Ден, пропуснат при многодневно добавяне, и защо */
 export interface SkippedDay {
@@ -328,6 +334,17 @@ export class AttendanceService {
     }
   }
 
+  /** "From home" is offered only where the company switched it on in
+   *  HR > Settings; everyone else never sees or receives it */
+  private async assertRemoteAllowed(companyId: string) {
+    const settings = await this.hrSettings.get(companyId);
+    if (!settings.remoteWorkEnabled) {
+      throw new BadRequestException(
+        'Работата от вкъщи не е включена за фирмата (HR > Настройки)',
+      );
+    }
+  }
+
   /** Присъствието е факт, не план — не се отбелязва за бъдещ ден */
   private assertNotFuture(...dates: (string | undefined)[]) {
     const today = AttendanceService.todayKey();
@@ -342,6 +359,7 @@ export class AttendanceService {
     companyId: string,
     _currentUserId: string,
     dto: CreateAttendanceDto,
+    scope: HrScope = ALL_SCOPE,
   ) {
     // Няколко служители наведнъж (бригада на един обект) или един.
     // Служителят е задължителен — не се подразбира текущият потребител
@@ -355,8 +373,18 @@ export class AttendanceService {
     if (targetUserIds.length === 0) {
       throw new BadRequestException('Избери служител');
     }
+    // Attendance is recorded only for the people the caller may see
+    if (targetUserIds.some((id) => !inScope(scope, id))) {
+      throw new BadRequestException('Служителят не е част от компанията');
+    }
 
     this.assertNotFuture(dto.date, dto.dateTo, ...(dto.dates ?? []));
+
+    // At home or at a site, never both: a day from home carries no site
+    if (dto.type === 'REMOTE') {
+      await this.assertRemoteAllowed(companyId);
+      dto = { ...dto, siteId: undefined };
+    }
 
     // Verify users are employees of company
     const memberships = await this.prisma.userCompany.findMany({
@@ -442,6 +470,8 @@ export class AttendanceService {
         companyId,
         userId,
         status: 'APPROVED',
+        // Working from home is a working day, not an absence
+        type: { not: 'REMOTE' },
         startDate: { lte: date },
         endDate: { gte: date },
       },
@@ -495,12 +525,16 @@ export class AttendanceService {
     userId: string | undefined,
     lower: Date | null,
     upper: Date | null,
+    scope: HrScope = ALL_SCOPE,
   ) {
     return this.prisma.leave.findMany({
       where: {
         companyId,
         status: 'APPROVED',
-        ...(userId ? { userId } : {}),
+        ...scopeWhere(scope),
+        ...(userId
+          ? { userId: inScope(scope, userId) ? userId : { in: [] } }
+          : {}),
         ...(lower ? { endDate: { gte: lower } } : {}),
         ...(upper ? { startDate: { lte: upper } } : {}),
       },
@@ -567,6 +601,8 @@ export class AttendanceService {
           companyId,
           userId,
           status: 'APPROVED',
+          // Working from home is a working day, not an absence
+          type: { not: 'REMOTE' },
           startDate: { lte: dateObjects[dateObjects.length - 1] },
           endDate: { gte: dateObjects[0] },
         },
@@ -661,6 +697,8 @@ export class AttendanceService {
           companyId,
           userId,
           status: 'APPROVED',
+          // Working from home is a working day, not an absence
+          type: { not: 'REMOTE' },
           startDate: { lte: to },
           endDate: { gte: from },
         },
@@ -723,6 +761,8 @@ export class AttendanceService {
           companyId,
           userId,
           status: 'APPROVED',
+          // Working from home is a working day, not an absence
+          type: { not: 'REMOTE' },
           startDate: { lte: to },
           endDate: { gte: from },
         },
@@ -771,7 +811,11 @@ export class AttendanceService {
     return { count: days, skipped };
   }
 
-  async findAll(companyId: string, query: QueryAttendanceDto) {
+  async findAll(
+    companyId: string,
+    query: QueryAttendanceDto,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const {
       userId,
       type,
@@ -787,6 +831,14 @@ export class AttendanceService {
 
     if (userId) {
       where.userId = userId;
+    }
+    // Narrowed to the people the viewer may see; someone outside them
+    // simply has no records
+    if (!scope.all) {
+      where.userId =
+        userId && !inScope(scope, userId)
+          ? { in: [] }
+          : (userId ?? scopeWhere(scope).userId);
     }
 
     if (type) {
@@ -860,7 +912,13 @@ export class AttendanceService {
         : page > 1 && pageDates.length
           ? new Date(Math.max(...pageDates))
           : null;
-      leaves = await this.findApprovedLeaves(companyId, userId, lower, upper);
+      leaves = await this.findApprovedLeaves(
+        companyId,
+        userId,
+        lower,
+        upper,
+        scope,
+      );
     }
 
     return {
@@ -877,12 +935,12 @@ export class AttendanceService {
     };
   }
 
-  async findOne(companyId: string, id: string) {
+  async findOne(companyId: string, id: string, scope: HrScope = ALL_SCOPE) {
     const attendance = await this.prisma.attendance.findFirst({
       where: { id, companyId },
     });
 
-    if (!attendance) {
+    if (!attendance || !inScope(scope, attendance.userId)) {
       throw new NotFoundException('Attendance record not found');
     }
 
@@ -901,16 +959,23 @@ export class AttendanceService {
     return { ...attendance, user };
   }
 
-  async update(companyId: string, id: string, dto: UpdateAttendanceDto) {
+  async update(
+    companyId: string,
+    id: string,
+    dto: UpdateAttendanceDto,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const attendance = await this.prisma.attendance.findFirst({
       where: { id, companyId },
     });
 
-    if (!attendance) {
+    if (!attendance || !inScope(scope, attendance.userId)) {
       throw new NotFoundException('Attendance record not found');
     }
 
-    if (dto.siteId) {
+    if (dto.type === 'REMOTE') {
+      await this.assertRemoteAllowed(companyId);
+    } else if (dto.siteId) {
       const site = await this.prisma.site.findFirst({
         where: { id: dto.siteId, companyId },
         select: { id: true },
@@ -959,8 +1024,11 @@ export class AttendanceService {
         workedMinutes,
         overtimeMinutes: dto.overtimeMinutes,
         notes: dto.notes,
-        // Празен string = изчистване; undefined = не се пипа
-        ...(dto.siteId !== undefined && { siteId: dto.siteId || null }),
+        // From home → no site. Otherwise: empty string clears, undefined
+        // leaves the site as it was
+        ...(dto.type === 'REMOTE'
+          ? { siteId: null }
+          : dto.siteId !== undefined && { siteId: dto.siteId || null }),
       },
     });
     const norm = await this.normalizeDay(
@@ -984,7 +1052,11 @@ export class AttendanceService {
   }
 
   // Масова редакция — id-та от друга компания просто не се засягат
-  async bulkUpdate(companyId: string, dto: BulkUpdateAttendanceDto) {
+  async bulkUpdate(
+    companyId: string,
+    dto: BulkUpdateAttendanceDto,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const site = await this.prisma.site.findFirst({
       where: { id: dto.siteId, companyId },
       select: { id: true },
@@ -994,19 +1066,29 @@ export class AttendanceService {
     }
 
     const result = await this.prisma.attendance.updateMany({
-      where: { companyId, id: { in: dto.ids } },
+      where: { companyId, id: { in: dto.ids }, ...scopeWhere(scope) },
       data: { siteId: dto.siteId },
+    });
+    // A record moved to a site is no longer "from home"
+    await this.prisma.attendance.updateMany({
+      where: {
+        companyId,
+        id: { in: dto.ids },
+        type: 'REMOTE',
+        ...scopeWhere(scope),
+      },
+      data: { type: 'REGULAR' },
     });
 
     return { updated: result.count };
   }
 
-  async remove(companyId: string, id: string) {
+  async remove(companyId: string, id: string, scope: HrScope = ALL_SCOPE) {
     const attendance = await this.prisma.attendance.findFirst({
       where: { id, companyId },
     });
 
-    if (!attendance) {
+    if (!attendance || !inScope(scope, attendance.userId)) {
       throw new NotFoundException('Attendance record not found');
     }
 
@@ -1100,11 +1182,15 @@ export class AttendanceService {
     userId: string,
     siteId?: string,
     date?: string,
+    remote?: boolean,
   ) {
     this.assertNotFuture(date);
     const today = AttendanceService.dayKey(date);
 
-    if (siteId) {
+    if (remote) {
+      await this.assertRemoteAllowed(companyId);
+      siteId = undefined;
+    } else if (siteId) {
       const site = await this.prisma.site.findFirst({
         where: { id: siteId, companyId },
         select: { id: true },
@@ -1142,7 +1228,7 @@ export class AttendanceService {
     if (blank) {
       return this.prisma.attendance.update({
         where: { id: blank.id },
-        data: { checkIn: new Date() },
+        data: { checkIn: new Date(), ...(remote && { type: 'REMOTE' }) },
       });
     }
 
@@ -1150,6 +1236,7 @@ export class AttendanceService {
       data: {
         date: today,
         checkIn: new Date(),
+        type: remote ? 'REMOTE' : undefined,
         companyId,
         userId,
         siteId: siteId || undefined,
@@ -1233,6 +1320,7 @@ export class AttendanceService {
       records: records.map((r) => ({
         id: r.id,
         site: r.site,
+        remote: r.type === 'REMOTE',
         checkIn: r.checkIn,
         checkOut: r.checkOut,
         workedMinutes: r.workedMinutes,
@@ -1266,7 +1354,22 @@ export class AttendanceService {
     siteId?: string,
     // Локалният ден на клиента (YYYY-MM-DD); „липсва" се брои само до него
     today?: string,
+    scope: HrScope = ALL_SCOPE,
   ) {
+    // One filter for the people, their records, leaves and payrolls: the
+    // viewer's scope, narrowed further to one employee when asked
+    const who: { userId?: string | { in: string[] } } = scope.all
+      ? userId
+        ? { userId }
+        : {}
+      : {
+          userId:
+            userId && inScope(scope, userId)
+              ? userId
+              : userId
+                ? { in: [] }
+                : { in: scope.userIds },
+        };
     const m = /^(\d{4})-(\d{2})$/.exec(month || '');
     if (!m) {
       throw new BadRequestException('Невалиден месец (очаква се YYYY-MM)');
@@ -1281,7 +1384,7 @@ export class AttendanceService {
 
     const [members, attendances, leaves, settings, payrolls] = await Promise.all([
       this.prisma.userCompany.findMany({
-        where: { companyId, ...(userId ? { userId } : {}) },
+        where: { companyId, ...who },
         select: {
           hourlyRate: true,
           position: { select: { name: true, hourlyRate: true } },
@@ -1295,13 +1398,14 @@ export class AttendanceService {
         where: {
           companyId,
           date: { gte: from, lte: to },
-          ...(userId ? { userId } : {}),
+          ...who,
           ...(siteId ? { siteId } : {}),
         },
         select: {
           id: true,
           userId: true,
           date: true,
+          type: true,
           checkIn: true,
           checkOut: true,
           workedMinutes: true,
@@ -1314,7 +1418,7 @@ export class AttendanceService {
         where: {
           companyId,
           status: 'APPROVED',
-          ...(userId ? { userId } : {}),
+          ...who,
           startDate: { lte: to },
           endDate: { gte: from },
         },
@@ -1330,7 +1434,7 @@ export class AttendanceService {
           year,
           month: mon,
           status: { not: 'CANCELLED' },
-          ...(userId ? { userId } : {}),
+          ...who,
         },
         select: { id: true, userId: true, status: true, netSalary: true, paidAt: true },
       }),
@@ -1357,11 +1461,15 @@ export class AttendanceService {
         checkIn: Date | null;
         checkOut: Date | null;
         workedMinutes: number | null;
+        remote: boolean;
       }[];
       leave: string | null;
       halfDay: boolean;
+      // Approved "work from home": share of the day (0, 0.5 or 1). Counts as
+      // a worked day without an attendance record.
+      remote: number;
     };
-    const emptyCell = (): Cell => ({ minutes: 0, open: false, records: [], leave: null, halfDay: false });
+    const emptyCell = (): Cell => ({ minutes: 0, open: false, records: [], leave: null, halfDay: false, remote: 0 });
 
     const byUser = new Map<string, Record<string, Cell>>();
     const cellFor = (uid: string, date: string) => {
@@ -1382,14 +1490,29 @@ export class AttendanceService {
         checkIn: a.checkIn,
         checkOut: a.checkOut,
         workedMinutes: a.workedMinutes,
+        remote: a.type === 'REMOTE',
       });
       cell.minutes += a.workedMinutes ?? 0;
       if (a.checkIn && !a.checkOut) cell.open = true;
+      // Recorded as worked from home (the site field's "From home" choice)
+      if (a.type === 'REMOTE') cell.remote = 1;
     }
     for (const l of leaves) {
       for (const d of days) {
         const dd = new Date(d.date);
         if (l.startDate <= dd && l.endDate >= dd) {
+          if (l.type === 'REMOTE') {
+            if (!d.isWorkingDay) continue;
+            const cell = cellFor(l.userId, d.date);
+            cell.remote = Math.max(cell.remote, l.halfDay ? 0.5 : 1);
+            // No check-in is expected at home: once the day has come it
+            // carries the standard hours. Real records for the day win and
+            // are not doubled; a planned future day only shows in the grid.
+            if (cell.records.length === 0 && d.date <= todayKey) {
+              cell.minutes += Math.round(cell.remote * workDayHours * 60);
+            }
+            continue;
+          }
           const cell = cellFor(l.userId, d.date);
           cell.leave = l.type;
           cell.halfDay = l.halfDay;
@@ -1401,7 +1524,13 @@ export class AttendanceService {
     const employees = members
       .map((mem) => {
         const cells = byUser.get(mem.user.id) ?? {};
-        const presentDays = Object.values(cells).filter((c) => c.records.length > 0).length;
+        const cameHome = ([date, c]: [string, Cell]) => c.remote > 0 && date <= todayKey;
+        const presentDays = Object.entries(cells).filter(
+          (e) => e[1].records.length > 0 || cameHome(e),
+        ).length;
+        const remoteDays = Object.entries(cells)
+          .filter(cameHome)
+          .reduce((sum, e) => sum + e[1].remote, 0);
         const minutes = Object.values(cells).reduce((sum, c) => sum + c.minutes, 0);
         const leaveDays = Object.values(cells).reduce(
           (sum, c) => sum + (c.leave ? (c.halfDay ? 0.5 : 1) : 0),
@@ -1412,7 +1541,11 @@ export class AttendanceService {
           (d) =>
             d.isWorkingDay &&
             d.date <= todayKey &&
-            !(cells[d.date]?.records.length || cells[d.date]?.leave),
+            !(
+              cells[d.date]?.records.length ||
+              cells[d.date]?.leave ||
+              cells[d.date]?.remote
+            ),
         ).length;
         // Колко часа се очакват до днес: работните дни минус отпуските
         // (те са „платени" и не се отработват). Ден с отворен интервал още
@@ -1444,6 +1577,7 @@ export class AttendanceService {
             presentDays,
             minutes,
             leaveDays,
+            remoteDays,
             missingDays,
             expectedMinutes,
             diffMinutes,
@@ -1465,7 +1599,11 @@ export class AttendanceService {
     };
   }
 
-  async findOpenIntervals(companyId: string, date?: string) {
+  async findOpenIntervals(
+    companyId: string,
+    date?: string,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const today = AttendanceService.dayKey(date);
     const open = await this.prisma.attendance.findMany({
       where: {
@@ -1473,6 +1611,7 @@ export class AttendanceService {
         date: today,
         checkIn: { not: null },
         checkOut: null,
+        ...scopeWhere(scope),
       },
       include: { site: { select: { id: true, name: true } } },
       orderBy: { checkIn: 'asc' },

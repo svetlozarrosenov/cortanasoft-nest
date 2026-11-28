@@ -10,6 +10,13 @@ import { PushNotificationsService } from '../push-notifications/push-notificatio
 import { computeWorkingDays } from './working-days.util';
 import { checkPermission } from '../common/guards/permissions.guard';
 import { RolePermissions } from '../common/config/permissions.config';
+import {
+  ALL_SCOPE,
+  HrScopeService,
+  inScope,
+  scopeWhere,
+} from '../common/hr-scope/hr-scope.service';
+import type { HrScope } from '../common/hr-scope/hr-scope.service';
 
 // Контекст на четящия — за GDPR маскиране на чужди чувствителни данни
 export interface LeaveViewer {
@@ -37,6 +44,7 @@ export class LeavesService {
     private prisma: PrismaService,
     private uploads: UploadsService,
     private push: PushNotificationsService,
+    private hrScope: HrScopeService,
   ) {}
 
   // Намира потребителите с право да управляват отпуски (за известия до одобряващите)
@@ -48,13 +56,26 @@ export class LeavesService {
       where: { companyId },
       include: { role: true },
     });
-    return members
+    const approvers = members
       .filter((m) => {
         if (excludeUserId && m.userId === excludeUserId) return false;
         const perms = m.role?.permissions as unknown as RolePermissions;
         return checkPermission(perms, 'hr', 'leaves', 'edit');
       })
       .map((m) => m.userId);
+    if (!excludeUserId || approvers.length === 0) return approvers;
+
+    // Only people who may actually see this employee's requests are told.
+    // Among them the nearest manager up the org chart comes first; with no
+    // such manager the request goes to everyone else who may approve it (HR).
+    const tree = await this.hrScope.loadTree(companyId);
+    const eligible = approvers.filter((id) =>
+      inScope(this.hrScope.scopeIn(tree, id), excludeUserId),
+    );
+    const nearest = this.hrScope
+      .managersAbove(tree, excludeUserId)
+      .find((id) => eligible.includes(id));
+    return nearest ? [nearest] : eligible;
   }
 
   private leaveTypeLabel(type: string): string {
@@ -65,6 +86,7 @@ export class LeavesService {
       MATERNITY: 'майчинство',
       PATERNITY: 'бащинство',
       OTHER: 'отпуск',
+      REMOTE: 'работа от вкъщи',
     };
     return map[type] || 'отпуск';
   }
@@ -114,6 +136,21 @@ export class LeavesService {
       maxBackdateDays: s?.leaveMaxBackdateDays ?? 90,
       minNoticeDays: s?.leaveMinNoticeDays ?? 0,
     };
+  }
+
+  // "Work from home" exists only for companies that switched it on in
+  // HR > Settings; everyone else never sees or receives the type
+  private async assertTypeAllowed(companyId: string, type: string) {
+    if (type !== 'REMOTE') return;
+    const s = await this.prisma.hrSettings.findUnique({
+      where: { companyId },
+      select: { remoteWorkEnabled: true },
+    });
+    if (!s?.remoteWorkEnabled) {
+      throw new BadRequestException(
+        'Работата от вкъщи не е включена за фирмата (HR > Настройки)',
+      );
+    }
   }
 
   // Правила за периода — общи за create и update, за да не се заобикалят
@@ -345,7 +382,12 @@ export class LeavesService {
   }
 
   // Create a new leave request
-  async create(companyId: string, actorId: string, dto: CreateLeaveDto) {
+  async create(
+    companyId: string,
+    actorId: string,
+    dto: CreateLeaveDto,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const privileged = await this.isPrivileged(companyId, actorId);
 
     // Подаване от името на служител — само за HR/мениджъри
@@ -360,7 +402,7 @@ export class LeavesService {
         where: { userId_companyId: { userId: dto.userId, companyId } },
         select: { id: true },
       });
-      if (!target) {
+      if (!target || !inScope(scope, dto.userId)) {
         throw new NotFoundException('Служителят не е намерен в компанията');
       }
       userId = dto.userId;
@@ -379,6 +421,7 @@ export class LeavesService {
 
     // Изисквания за обосновка/документ според типа
     this.validateLeaveDetails(dto);
+    await this.assertTypeAllowed(companyId, dto.type);
 
     await this.assertNoOverlap(companyId, userId, startDate, endDate);
     const substituteUserId = await this.resolveSubstitute(
@@ -449,6 +492,8 @@ export class LeavesService {
     companyId: string,
     query: QueryLeavesDto,
     viewer?: LeaveViewer,
+    // `access`, not `scope`: the query already has a `scope` (upcoming / past)
+    access: HrScope = ALL_SCOPE,
   ) {
     const {
       search,
@@ -478,6 +523,14 @@ export class LeavesService {
 
     if (userId) {
       where.userId = userId;
+    }
+    // Narrowed to the people the viewer may see; asking for someone outside
+    // them simply finds nothing
+    if (!access.all) {
+      where.userId =
+        userId && !inScope(access, userId)
+          ? { in: [] }
+          : (userId ?? scopeWhere(access).userId);
     }
 
     // Периодът е „застъпване" — отпуск 28.12–05.01 се вижда и в двете години
@@ -554,7 +607,12 @@ export class LeavesService {
   }
 
   // Find one leave by id
-  async findOne(companyId: string, id: string, viewer?: LeaveViewer) {
+  async findOne(
+    companyId: string,
+    id: string,
+    viewer?: LeaveViewer,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const leave = await this.prisma.leave.findFirst({
       where: { id, companyId },
       include: {
@@ -583,7 +641,7 @@ export class LeavesService {
       },
     });
 
-    if (!leave) {
+    if (!leave || !inScope(scope, leave.userId)) {
       throw new NotFoundException('Leave request not found');
     }
 
@@ -596,16 +654,20 @@ export class LeavesService {
     id: string,
     userId: string,
     dto: UpdateLeaveDto,
+    scope: HrScope = ALL_SCOPE,
   ) {
     const leave = await this.prisma.leave.findFirst({
       where: { id, companyId },
     });
 
-    if (!leave) {
+    if (!leave || !inScope(scope, leave.userId)) {
       throw new NotFoundException('Leave request not found');
     }
 
-    if (leave.userId !== userId) {
+    // The owner corrects their own pending request; HR/managers (hr.leaves
+    // edit) may correct anyone's.
+    const privileged = await this.isPrivileged(companyId, userId);
+    if (leave.userId !== userId && !privileged) {
       throw new ForbiddenException(
         'You can only update your own leave requests',
       );
@@ -635,6 +697,7 @@ export class LeavesService {
     // Крайното състояние минава през същите правила като при create —
     // иначе молба за утре се създава и после се „премества" в миналото
     const type = dto.type ?? leave.type;
+    if (type !== leave.type) await this.assertTypeAllowed(companyId, type);
     const startDate = dto.startDate ? new Date(dto.startDate) : leave.startDate;
     const endDate = dto.endDate ? new Date(dto.endDate) : leave.endDate;
     const halfDay = dto.halfDay ?? leave.halfDay;
@@ -643,7 +706,7 @@ export class LeavesService {
       startDate,
       endDate,
       halfDay,
-      privileged: await this.isPrivileged(companyId, userId),
+      privileged,
       policy:
         dto.startDate || dto.endDate
           ? await this.getLeavePolicy(companyId)
@@ -715,12 +778,17 @@ export class LeavesService {
   }
 
   // Approve a leave request
-  async approve(companyId: string, id: string, approverId: string) {
+  async approve(
+    companyId: string,
+    id: string,
+    approverId: string,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const leave = await this.prisma.leave.findFirst({
       where: { id, companyId },
     });
 
-    if (!leave) {
+    if (!leave || !inScope(scope, leave.userId)) {
       throw new NotFoundException('Leave request not found');
     }
 
@@ -813,12 +881,13 @@ export class LeavesService {
     id: string,
     approverId: string,
     dto: RejectLeaveDto,
+    scope: HrScope = ALL_SCOPE,
   ) {
     const leave = await this.prisma.leave.findFirst({
       where: { id, companyId },
     });
 
-    if (!leave) {
+    if (!leave || !inScope(scope, leave.userId)) {
       throw new NotFoundException('Leave request not found');
     }
 
@@ -881,12 +950,17 @@ export class LeavesService {
   // Анулиране. Служителят оттегля своя молба — чакаща винаги, одобрена само
   // докато не е започнала (след това е факт в присъствията и се коригира от
   // HR). HR/мениджър може да анулира чужда, включително минала (корекция).
-  async cancel(companyId: string, id: string, viewer: LeaveViewer) {
+  async cancel(
+    companyId: string,
+    id: string,
+    viewer: LeaveViewer,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const leave = await this.prisma.leave.findFirst({
       where: { id, companyId },
     });
 
-    if (!leave) {
+    if (!leave || !inScope(scope, leave.userId)) {
       throw new NotFoundException('Leave request not found');
     }
 
@@ -1009,13 +1083,18 @@ export class LeavesService {
   }
 
   // Поток към прикачения документ за сваляне/преглед
-  async getDocument(companyId: string, id: string, viewer?: LeaveViewer) {
+  async getDocument(
+    companyId: string,
+    id: string,
+    viewer?: LeaveViewer,
+    scope: HrScope = ALL_SCOPE,
+  ) {
     const leave = await this.prisma.leave.findFirst({
       where: { id, companyId },
       select: { attachmentKey: true, attachmentName: true, userId: true },
     });
 
-    if (!leave?.attachmentKey) {
+    if (!leave?.attachmentKey || !inScope(scope, leave.userId)) {
       throw new NotFoundException('Документ не е намерен');
     }
 
@@ -1155,7 +1234,11 @@ export class LeavesService {
     });
     return leaves.map((l) => ({
       ...l,
-      type: viewer.privileged || l.userId === viewer.userId ? l.type : null,
+      // Working from home is not an absence reason to hide — everyone sees it
+      type:
+        viewer.privileged || l.userId === viewer.userId || l.type === 'REMOTE'
+          ? l.type
+          : null,
     }));
   }
 
@@ -1166,7 +1249,8 @@ export class LeavesService {
   }
 
   // Get summary stats
-  async getSummary(companyId: string) {
+  async getSummary(companyId: string, scope: HrScope = ALL_SCOPE) {
+    const within = scopeWhere(scope);
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
@@ -1181,11 +1265,12 @@ export class LeavesService {
     const [pending, approvedThisMonth, onLeaveToday, onLeaveThisWeek] =
       await Promise.all([
         this.prisma.leave.count({
-          where: { companyId, status: 'PENDING' },
+          where: { companyId, status: 'PENDING', ...within },
         }),
         this.prisma.leave.count({
           where: {
             companyId,
+            ...within,
             status: 'APPROVED',
             approvedAt: { gte: startOfMonth, lte: endOfMonth },
           },
@@ -1193,7 +1278,9 @@ export class LeavesService {
         this.prisma.leave.count({
           where: {
             companyId,
+            ...within,
             status: 'APPROVED',
+            type: { not: 'REMOTE' },
             startDate: { lte: now },
             endDate: { gte: now },
           },
@@ -1201,7 +1288,9 @@ export class LeavesService {
         this.prisma.leave.count({
           where: {
             companyId,
+            ...within,
             status: 'APPROVED',
+            type: { not: 'REMOTE' },
             startDate: { lte: weekEnd },
             endDate: { gte: weekStart },
           },

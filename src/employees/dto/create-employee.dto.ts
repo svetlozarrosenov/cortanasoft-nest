@@ -1,4 +1,5 @@
 import {
+  IsIn,
   IsDateString,
   IsEmail,
   IsNotEmpty,
@@ -52,6 +53,25 @@ export class CreateEmployeeDto {
   @IsDateString()
   @IsOptional()
   hireDate?: string;
+
+  // Birth date — feeds HR > Celebrations (shown there as day and month only)
+  @IsDateString()
+  @IsOptional()
+  birthDate?: string;
+}
+
+// The direct manager is set on the org chart, the only place for it
+export class SetManagerDto {
+  // User id of the manager; null = top of the chart
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  managerId: string | null;
+}
+
+// Whose data the person sees in the HR pages — set on the org chart
+export class SetAccessLevelDto {
+  @IsIn(['ALL', 'TEAM', 'DIRECT', 'SELF'])
+  hrScope: 'ALL' | 'TEAM' | 'DIRECT' | 'SELF';
 }
 
 export class LeaveEmployeeDto {
@@ -102,4 +122,10 @@ export class UpdateEmployeePersonalDto {
   @IsDateString()
   @IsOptional()
   hireDate?: string;
+
+  // Empty string clears it
+  @ValidateIf((_, v) => v !== '')
+  @IsDateString()
+  @IsOptional()
+  birthDate?: string;
 }

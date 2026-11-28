@@ -131,7 +131,6 @@ async function cleanup() {
     await prisma.attendance.deleteMany({ where: { companyId: c.id } });
     await prisma.leave.deleteMany({ where: { companyId: c.id } });
     await prisma.leaveBalance.deleteMany({ where: { companyId: c.id } });
-    await prisma.performanceReviewItem.deleteMany({ where: { review: { companyId: c.id } } });
     await prisma.performanceReview.deleteMany({ where: { companyId: c.id } });
     await prisma.departmentMember.deleteMany({ where: { companyId: c.id } });
     await prisma.department.deleteMany({ where: { companyId: c.id } });

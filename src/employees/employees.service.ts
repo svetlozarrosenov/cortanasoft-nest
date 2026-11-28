@@ -9,6 +9,16 @@ import { randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateEmployeeDto, LeaveEmployeeDto, UpdateEmployeeDto } from './dto';
+import { checkPermission } from '../common/guards/permissions.guard';
+import {
+  RolePermissions,
+  normalizePermissions,
+  stripAdminModuleFromPermissions,
+} from '../common/config/permissions.config';
+import {
+  HrScopeService,
+  inScope,
+} from '../common/hr-scope/hr-scope.service';
 
 // Домейн за генерираните имейли за вход на служители без достъп. Никой не
 // праща поща дотам; сменя се от Администрация, когато се дава достъп.
@@ -62,7 +72,41 @@ const USER_COMPANY_INCLUDE = {
   },
 };
 
-function mapUserCompany(uc: any, defaultVacationDays: number) {
+// Next yearly occurrence of a date on or after `todayKey` (YYYY-MM-DD).
+// 29 February falls on the 28th in a non-leap year.
+export function nextOccurrence(
+  date: Date,
+  todayKey: string,
+): { key: string; year: number } {
+  const month = date.getUTCMonth();
+  const day = date.getUTCDate();
+  const build = (year: number) => {
+    const d = new Date(Date.UTC(year, month, day));
+    // Overflowed into March → the year has no 29 February
+    if (d.getUTCMonth() !== month) d.setUTCDate(0);
+    return d.toISOString().slice(0, 10);
+  };
+  const year = Number(todayKey.slice(0, 4));
+  const thisYear = build(year);
+  return thisYear >= todayKey
+    ? { key: thisYear, year }
+    : { key: build(year + 1), year: year + 1 };
+}
+
+const daysBetween = (fromKey: string, toKey: string) =>
+  Math.round(
+    (new Date(toKey + 'T00:00:00.000Z').getTime() -
+      new Date(fromKey + 'T00:00:00.000Z').getTime()) /
+      86_400_000,
+  );
+
+// `withPersonal`: the birth date is personal data and goes only to whoever
+// manages employees (hr.employees edit), never to the plain employee list
+function mapUserCompany(
+  uc: any,
+  defaultVacationDays: number,
+  withPersonal = false,
+) {
   return {
     id: uc.user.id,
     // Имейлът за вход се показва само на потребител с достъп; за служител без
@@ -76,6 +120,7 @@ function mapUserCompany(uc: any, defaultVacationDays: number) {
     isActive: uc.user.isActive,
     loginEnabled: uc.user.loginEnabled,
     hireDate: uc.hireDate ?? null,
+    ...(withPersonal ? { birthDate: uc.birthDate ?? null } : {}),
     leftAt: uc.leftAt ?? null,
     // false = човекът е и в друга фирма → напускане/връщане само през Администрация
     canDeactivate: (uc.user._count?.userCompanies ?? 1) === 1,
@@ -100,9 +145,114 @@ function mapUserCompany(uc: any, defaultVacationDays: number) {
 
 @Injectable()
 export class EmployeesService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private hrScope: HrScopeService,
+  ) {}
 
-  async findAll(companyId: string) {
+  private async hasRight(
+    companyId: string,
+    userId: string,
+    page: string,
+    action: 'view' | 'edit',
+  ): Promise<boolean> {
+    const uc = await this.prisma.userCompany.findFirst({
+      where: { companyId, userId },
+      select: { role: { select: { permissions: true } } },
+    });
+    return checkPermission(
+      uc?.role?.permissions as unknown as RolePermissions,
+      'hr',
+      page,
+      action,
+    );
+  }
+
+  /**
+   * Changes whose data a person sees. Nobody changes their own level —
+   * otherwise a manager with this right could simply give themselves "all".
+   */
+  async setAccessLevel(
+    companyId: string,
+    userId: string,
+    level: 'ALL' | 'TEAM' | 'DIRECT' | 'SELF',
+    actorId: string,
+  ) {
+    if (userId === actorId) {
+      throw new BadRequestException(
+        'Не можете да сменяте собственото си ниво на достъп.',
+      );
+    }
+    const userCompany = await this.prisma.userCompany.findFirst({
+      where: { companyId, userId },
+      select: { id: true },
+    });
+    if (!userCompany) {
+      throw new NotFoundException('Employee not found in this company');
+    }
+    await this.prisma.userCompany.update({
+      where: { id: userCompany.id },
+      data: { hrScope: level },
+    });
+    return this.orgChart(companyId, actorId);
+  }
+
+  /**
+   * Everything one person can reach: the role (which decides the pages and
+   * actions — set by the platform) and the people whose data they see.
+   * The client draws it as that person's own sidebar.
+   */
+  async accessOf(companyId: string, userId: string) {
+    const uc = await this.prisma.userCompany.findFirst({
+      where: { companyId, userId },
+      select: {
+        hrScope: true,
+        role: { select: { name: true, permissions: true } },
+        user: { select: { loginEnabled: true, isActive: true } },
+        company: { select: { role: true } },
+      },
+    });
+    if (!uc) throw new NotFoundException('Employee not found in this company');
+
+    const tree = await this.hrScope.loadTree(companyId);
+    const scope = this.hrScope.scopeIn(tree, userId);
+    let permissions = normalizePermissions(
+      uc.role.permissions as unknown as RolePermissions,
+    );
+    // Same as at login: the platform's admin section exists only in the
+    // owner company
+    if (uc.company.role !== 'OWNER') {
+      permissions = stripAdminModuleFromPermissions(permissions);
+    }
+    return {
+      roleName: uc.role.name,
+      loginEnabled: uc.user.loginEnabled && uc.user.isActive,
+      hrScope: uc.hrScope,
+      // null = everyone in the company
+      visibleUserIds: scope.all ? null : scope.userIds,
+      permissions,
+    };
+  }
+
+  /** Whoever may edit employees also sees their birth dates */
+  private async managesEmployees(
+    companyId: string,
+    viewerId?: string,
+  ): Promise<boolean> {
+    if (!viewerId) return false;
+    const uc = await this.prisma.userCompany.findFirst({
+      where: { companyId, userId: viewerId },
+      select: { role: { select: { permissions: true } } },
+    });
+    return checkPermission(
+      uc?.role?.permissions as unknown as RolePermissions,
+      'hr',
+      'employees',
+      'edit',
+    );
+  }
+
+  async findAll(companyId: string, viewerId?: string) {
     const company = await this.prisma.company.findUnique({
       where: { id: companyId },
     });
@@ -122,14 +272,33 @@ export class EmployeesService {
     });
 
     return {
-      data: userCompanies.map((uc) => mapUserCompany(uc, company.defaultAnnualLeaveDays)),
+      data: await (async () => {
+        const withPersonal = await this.managesEmployees(companyId, viewerId);
+        // The list feeds pickers across the app, so everyone stays in it —
+        // but pay and personal data of people outside the viewer's scope
+        // do not travel with it
+        const scope = viewerId
+          ? await this.hrScope.resolve(companyId, viewerId)
+          : { all: true as const };
+        return userCompanies.map((uc) => {
+          const visible = inScope(scope, uc.userId);
+          const row = mapUserCompany(
+            uc,
+            company.defaultAnnualLeaveDays,
+            withPersonal && visible,
+          );
+          return visible
+            ? row
+            : { ...row, hourlyRate: null, effectiveHourlyRate: null };
+        });
+      })(),
       meta: {
         total: userCompanies.length,
       },
     };
   }
 
-  async findOne(companyId: string, userId: string) {
+  async findOne(companyId: string, userId: string, viewerId?: string) {
     const userCompany = await this.prisma.userCompany.findFirst({
       where: { companyId, userId },
       include: USER_COMPANY_INCLUDE,
@@ -139,7 +308,11 @@ export class EmployeesService {
       throw new NotFoundException('Employee not found in this company');
     }
 
-    return mapUserCompany(userCompany, await this.defaultVacationDays(companyId));
+    return mapUserCompany(
+      userCompany,
+      await this.defaultVacationDays(companyId),
+      await this.managesEmployees(companyId, viewerId),
+    );
   }
 
   async update(companyId: string, userId: string, data: UpdateEmployeeDto) {
@@ -197,11 +370,19 @@ export class EmployeesService {
         ...(data.hireDate !== undefined
           ? { hireDate: data.hireDate ? new Date(data.hireDate) : null }
           : {}),
+        ...(data.birthDate !== undefined
+          ? { birthDate: data.birthDate ? new Date(data.birthDate) : null }
+          : {}),
       },
       include: USER_COMPANY_INCLUDE,
     });
 
-    return mapUserCompany(updated, await this.defaultVacationDays(companyId));
+    // Reached only with hr.employees edit, so the birth date goes back too
+    return mapUserCompany(
+      updated,
+      await this.defaultVacationDays(companyId),
+      true,
+    );
   }
 
   /**
@@ -271,6 +452,7 @@ export class EmployeesService {
           positionId: dto.positionId || null,
           workEmail: dto.workEmail || null,
           hireDate: dto.hireDate ? new Date(dto.hireDate) : null,
+          birthDate: dto.birthDate ? new Date(dto.birthDate) : null,
         },
         include: USER_COMPANY_INCLUDE,
       });
@@ -318,6 +500,190 @@ export class EmployeesService {
       });
     });
     return mapUserCompany(updated, await this.defaultVacationDays(companyId));
+  }
+
+  /**
+   * Direct manager given as a user id → the membership row it points to.
+   * The manager must be another employee of the same company and must not
+   * report (directly or up the chain) to the employee being edited.
+   */
+  private async resolveManager(
+    companyId: string,
+    managerUserId: string | null | undefined,
+    selfUserCompanyId?: string,
+  ): Promise<string | null> {
+    if (!managerUserId) return null;
+    const manager = await this.prisma.userCompany.findFirst({
+      where: { companyId, userId: managerUserId },
+      select: { id: true, managerId: true },
+    });
+    if (!manager) {
+      throw new BadRequestException('Ръководителят не е от тази компания');
+    }
+    if (!selfUserCompanyId) return manager.id;
+    if (manager.id === selfUserCompanyId) {
+      throw new BadRequestException(
+        'Служителят не може да е ръководител на себе си',
+      );
+    }
+    let cursor = manager.managerId;
+    for (let i = 0; cursor && i < 200; i++) {
+      if (cursor === selfUserCompanyId) {
+        throw new BadRequestException(
+          'Избраният ръководител е подчинен на този служител',
+        );
+      }
+      const next = await this.prisma.userCompany.findFirst({
+        where: { id: cursor, companyId },
+        select: { managerId: true },
+      });
+      cursor = next?.managerId ?? null;
+    }
+    return manager.id;
+  }
+
+  /** Sets (or clears, with null) the direct manager — called from the org chart */
+  async setManager(
+    companyId: string,
+    userId: string,
+    managerUserId: string | null,
+    actorId?: string,
+  ) {
+    const userCompany = await this.prisma.userCompany.findFirst({
+      where: { companyId, userId },
+      select: { id: true },
+    });
+    if (!userCompany) {
+      throw new NotFoundException('Employee not found in this company');
+    }
+    const managerId = await this.resolveManager(
+      companyId,
+      managerUserId,
+      userCompany.id,
+    );
+    await this.prisma.userCompany.update({
+      where: { id: userCompany.id },
+      data: { managerId },
+    });
+    return this.orgChart(companyId, actorId);
+  }
+
+  /**
+   * Upcoming birthdays and work anniversaries of the active employees for
+   * the next `days` days. A birthday carries day and month only — the year
+   * (and so the age) never leaves the server.
+   */
+  async celebrations(companyId: string, todayKey: string, days = 30) {
+    const members = await this.prisma.userCompany.findMany({
+      where: {
+        companyId,
+        user: { isActive: true },
+        OR: [{ birthDate: { not: null } }, { hireDate: { not: null } }],
+      },
+      select: {
+        birthDate: true,
+        hireDate: true,
+        position: { select: { name: true } },
+        user: { select: { id: true, firstName: true, lastName: true } },
+      },
+    });
+
+    const items: {
+      userId: string;
+      firstName: string;
+      lastName: string;
+      position: string | null;
+      kind: 'BIRTHDAY' | 'ANNIVERSARY';
+      date: string;
+      daysUntil: number;
+      years: number | null;
+    }[] = [];
+    for (const m of members) {
+      const base = {
+        userId: m.user.id,
+        firstName: m.user.firstName,
+        lastName: m.user.lastName,
+        position: m.position?.name ?? null,
+      };
+      if (m.birthDate) {
+        const next = nextOccurrence(m.birthDate, todayKey);
+        const daysUntil = daysBetween(todayKey, next.key);
+        if (daysUntil <= days) {
+          items.push({ ...base, kind: 'BIRTHDAY', date: next.key, daysUntil, years: null });
+        }
+      }
+      if (m.hireDate) {
+        const next = nextOccurrence(m.hireDate, todayKey);
+        const daysUntil = daysBetween(todayKey, next.key);
+        const years = next.year - m.hireDate.getUTCFullYear();
+        // The hire day itself is not an anniversary
+        if (daysUntil <= days && years >= 1) {
+          items.push({ ...base, kind: 'ANNIVERSARY', date: next.key, daysUntil, years });
+        }
+      }
+    }
+    return items.sort(
+      (a, b) =>
+        a.daysUntil - b.daysUntil || a.firstName.localeCompare(b.firstName),
+    );
+  }
+
+  /**
+   * Data for the org chart: the active people with their direct manager and
+   * the departments with parent, manager and members. Names and positions
+   * only — no pay, no contact details — so the right can go to everyone.
+   */
+  async orgChart(companyId: string, viewerId?: string) {
+    // The access level of each person is shown only to whoever manages them
+    const withLevels = viewerId
+      ? await this.hasRight(companyId, viewerId, 'accessLevels', 'view')
+      : false;
+    const [members, departments] = await Promise.all([
+      this.prisma.userCompany.findMany({
+        where: { companyId, user: { isActive: true } },
+        select: {
+          hrScope: true,
+          position: { select: { name: true } },
+          user: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              loginEnabled: true,
+            },
+          },
+          manager: {
+            select: { user: { select: { id: true, isActive: true } } },
+          },
+        },
+        orderBy: [{ user: { firstName: 'asc' } }, { user: { lastName: 'asc' } }],
+      }),
+      this.prisma.department.findMany({
+        where: { companyId, isActive: true },
+        select: {
+          id: true,
+          name: true,
+          parentId: true,
+          managerId: true,
+          members: { select: { userId: true, isHead: true } },
+        },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+    return {
+      people: members.map((m) => ({
+        id: m.user.id,
+        firstName: m.user.firstName,
+        lastName: m.user.lastName,
+        position: m.position?.name ?? null,
+        // A manager who has left is not on the chart — the person moves to the top
+        managerId: m.manager?.user.isActive ? m.manager.user.id : null,
+        ...(withLevels
+          ? { hrScope: m.hrScope, loginEnabled: m.user.loginEnabled }
+          : {}),
+      })),
+      departments,
+    };
   }
 
   private async requireSoleMembership(companyId: string, userId: string) {

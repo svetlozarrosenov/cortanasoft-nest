@@ -144,6 +144,31 @@ describe('DepartmentsService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
+    it('refuses a parent that sits below the department (loop)', async () => {
+      // d1 → new parent d3, but d3 is under d2, which is under d1
+      mockPrisma.department.findFirst
+        .mockResolvedValueOnce({ id: 'd1', parentId: null }) // the department
+        .mockResolvedValueOnce({ id: 'd3', parentId: 'd2' }) // new parent
+        .mockResolvedValueOnce({ parentId: 'd1' }); // d2 → d1
+
+      await expect(
+        service.update('c1', 'd1', { parentId: 'd3' } as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('clears the parent and the manager with null', async () => {
+      mockPrisma.department.findFirst.mockResolvedValue({ id: 'd1', parentId: 'd0', managerId: 'u9' });
+      mockPrisma.department.update.mockResolvedValue({ id: 'd1' });
+
+      await service.update('c1', 'd1', { parentId: null, managerId: null } as any);
+
+      expect(mockPrisma.department.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ parentId: null, managerId: null }),
+        }),
+      );
+    });
+
     it('should throw BadRequestException for self-parent', async () => {
       mockPrisma.department.findFirst.mockResolvedValue({ id: 'd1', parentId: null });
 

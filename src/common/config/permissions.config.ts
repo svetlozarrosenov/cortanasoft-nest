@@ -675,6 +675,13 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         labelKey: 'modules.hr.settings',
         actions: ['view', 'edit'],
       },
+      // "My reviews" (view only): one's own self-assessment and, for
+      // managers, the assessments of their team. Opt-in per role.
+      {
+        key: 'myReviews',
+        labelKey: 'modules.hr.myReviews',
+        actions: ['view'],
+      },
       // „Моите присъствия" (само view) — за работниците: Вход/Изход от
       // телефона и собствените дни, без достъп до чуждите записи
       {
@@ -695,6 +702,27 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         key: 'advances',
         labelKey: 'modules.hr.advances',
         actions: ['view', 'create', 'edit', 'delete'],
+      },
+      // Upcoming birthdays and work anniversaries (HR > Celebrations). Opt-in:
+      // a birth date is personal data, no existing role gets it automatically.
+      {
+        key: 'celebrations',
+        labelKey: 'modules.hr.celebrations',
+        actions: ['view'],
+      },
+      // Org chart by direct manager / by department. Opt-in like the above.
+      // "edit" = change who reports to whom, right on the chart.
+      {
+        key: 'orgChart',
+        labelKey: 'modules.hr.orgChart',
+        actions: ['view', 'edit'],
+      },
+      // Access levels on the org chart: "view" shows who sees what,
+      // "edit" changes whose data a person sees. Opt-in, HR only.
+      {
+        key: 'accessLevels',
+        labelKey: 'modules.hr.accessLevels',
+        actions: ['view', 'edit'],
       },
       {
         key: 'attendance',

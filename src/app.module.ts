@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { PrismaModule } from './prisma/prisma.module';
+import { HrScopeModule } from './common/hr-scope/hr-scope.module';
 import { AuthModule } from './auth/auth.module';
 import { AdminModule } from './admin/admin.module';
 import { ProductsModule } from './products/products.module';
@@ -98,6 +99,7 @@ import { HealthModule } from './health/health.module';
     ]),
     ScheduleModule.forRoot(),
     PrismaModule,
+    HrScopeModule,
     HealthModule,
     AuthModule,
     AdminModule,

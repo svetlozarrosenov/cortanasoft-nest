@@ -25,7 +25,7 @@ describe('EmployeesService.leave', () => {
       company: { findUnique: jest.fn().mockResolvedValue({ defaultAnnualLeaveDays: 20 }) },
       $transaction: jest.fn((fn: (t: typeof tx) => unknown) => fn(tx)),
     };
-    const service = new EmployeesService(prisma as never);
+    const service = new EmployeesService(prisma as never, {} as never);
     return { service, prisma, tx };
   }
 

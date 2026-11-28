@@ -1,6 +1,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { WorkShiftsService } from './work-shifts.service';
 import { AutoAttendanceCronService } from './auto-attendance.cron';
+import { AttendanceService } from '../attendance/attendance.service';
 
 describe('WorkShiftsService', () => {
   const prisma: any = {
@@ -27,6 +28,8 @@ describe('WorkShiftsService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // The schedule is planned from "today" on — pin today before the test dates
+    jest.spyOn(AttendanceService, 'todayKey').mockReturnValue('2026-10-01');
     hrSettings.get.mockResolvedValue({
       breakStart: '12:00',
       breakEnd: '13:00',
@@ -256,6 +259,111 @@ describe('WorkShiftsService', () => {
     ).toBe('2026-10-12T00:00:00.000Z');
   });
 
+  it('refuses a new shift for a past day and a move into the past', async () => {
+    await expect(
+      service.create('c1', {
+        userIds: ['u1'],
+        date: '2026-09-30',
+        startTime: '09:00',
+        endTime: '17:00',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(prisma.workShift.createMany).not.toHaveBeenCalled();
+
+    prisma.workShift.findFirst.mockResolvedValue({
+      id: 's1',
+      date: new Date('2026-10-05T00:00:00.000Z'),
+      startTime: '09:00',
+      endTime: '17:00',
+      breakStart: null,
+      breakEnd: null,
+      seriesId: null,
+    });
+    await expect(
+      service.update('c1', 's1', { date: '2026-09-29' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('a past shift cannot be changed, only deleted', async () => {
+    prisma.workShift.findFirst.mockResolvedValue({
+      id: 's1',
+      date: new Date('2026-09-20T00:00:00.000Z'),
+      startTime: '09:00',
+      endTime: '17:00',
+      breakStart: null,
+      breakEnd: null,
+      seriesId: null,
+    });
+    prisma.workShift.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      service.update('c1', 's1', { note: 'x' }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(service.remove('c1', 's1')).resolves.toEqual({ deleted: 1 });
+  });
+
+  it('a shift added for today becomes attendance at once where the company uses the schedule for attendance', async () => {
+    hrSettings.get.mockResolvedValue({
+      breakStart: null,
+      breakEnd: null,
+      autoAttendanceFromSchedule: true,
+    });
+    const report = jest
+      .spyOn(service, 'autoReportDay')
+      .mockResolvedValue({ done: 1, onLeave: 0, failed: 0 });
+
+    await service.create('c1', {
+      userIds: ['u1'],
+      date: '2026-10-01',
+      startTime: '09:00',
+      endTime: '17:00',
+    });
+    expect(report).toHaveBeenCalledWith('c1', '2026-10-01');
+
+    // A shift for tomorrow waits for the nightly run
+    report.mockClear();
+    await service.create('c1', {
+      userIds: ['u1'],
+      date: '2026-10-02',
+      startTime: '09:00',
+      endTime: '17:00',
+    });
+    expect(report).not.toHaveBeenCalled();
+    report.mockRestore();
+  });
+
+  it('a shift from home is refused while the company has not switched it on', async () => {
+    await expect(
+      service.create('c1', {
+        remote: true,
+        userIds: ['u1'],
+        date: '2026-10-05',
+        startTime: '09:00',
+        endTime: '17:00',
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(prisma.workShift.createMany).not.toHaveBeenCalled();
+  });
+
+  it('a shift from home never carries a site', async () => {
+    hrSettings.get.mockResolvedValue({
+      breakStart: null,
+      breakEnd: null,
+      remoteWorkEnabled: true,
+    });
+    await service.create('c1', {
+      remote: true,
+      siteId: 'site1',
+      userIds: ['u1'],
+      date: '2026-10-05',
+      startTime: '09:00',
+      endTime: '17:00',
+    });
+    const [row] = prisma.workShift.createMany.mock.calls[0][0].data;
+    expect(row).toMatchObject({ remote: true, siteId: null });
+    expect(prisma.site.findFirst).not.toHaveBeenCalled();
+  });
+
   it('копирането изисква понеделници', async () => {
     await expect(
       service.copyWeek('c1', { fromWeek: '2026-10-06', toWeek: '2026-10-13' }),
@@ -340,6 +448,21 @@ describe('WorkShiftsService.autoReportDay (присъствия от графи�
       status: 'PLANNED',
       attendanceId: null,
     });
+  });
+
+  it('a shift planned from home becomes attendance from home, without a site', async () => {
+    prisma.workShift.findMany.mockResolvedValue([
+      { id: 's1', userId: 'u1', siteId: null, remote: true, date: day, startTime: '09:00', endTime: '12:00' },
+    ]);
+    prisma.leave.findMany.mockResolvedValue([]);
+    attendance.create.mockResolvedValue({ count: 1 });
+
+    const res = await service.autoReportDay('c1', '2026-10-05');
+
+    expect(res.done).toBe(1);
+    const dto = attendance.create.mock.calls[0][2];
+    expect(dto.type).toBe('REMOTE');
+    expect(dto.siteId).toBeUndefined();
   });
 
   it('грешка от Attendance (ръчно въведено, застъпване) прескача смяната, не спира останалите', async () => {

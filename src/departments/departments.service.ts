@@ -265,6 +265,22 @@ export class DepartmentsService {
       if (!parent) {
         throw new NotFoundException('Parent department not found');
       }
+
+      // The new parent must not sit below this department, or the tree
+      // turns into a loop
+      let cursor: string | null = parent.parentId;
+      for (let i = 0; cursor && i < 100; i++) {
+        if (cursor === id) {
+          throw new BadRequestException(
+            'Отделът не може да е подотдел на собствен подотдел',
+          );
+        }
+        const next = await this.prisma.department.findFirst({
+          where: { id: cursor, companyId },
+          select: { parentId: true },
+        });
+        cursor = next?.parentId ?? null;
+      }
     }
 
     // Verify manager if changing

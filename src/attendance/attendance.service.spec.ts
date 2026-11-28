@@ -704,6 +704,110 @@ describe('AttendanceService', () => {
     });
   });
 
+  describe('access scope (my team only)', () => {
+    const team = { all: false as const, userIds: ['lead', 'dev1'], level: 'TEAM' as const };
+
+    it('records of someone outside the team are not found, changed or deleted', async () => {
+      mockPrisma.attendance.findFirst.mockResolvedValue({ id: 'a1', userId: 'outsider', date: new Date('2025-06-16T00:00:00Z') });
+      await expect(service.findOne('c1', 'a1', team)).rejects.toThrow(NotFoundException);
+      await expect(service.update('c1', 'a1', { notes: 'x' } as any, team)).rejects.toThrow(NotFoundException);
+      await expect(service.remove('c1', 'a1', team)).rejects.toThrow(NotFoundException);
+      expect(mockPrisma.attendance.update).not.toHaveBeenCalled();
+      expect(mockPrisma.attendance.delete).not.toHaveBeenCalled();
+    });
+
+    it('attendance cannot be recorded for someone outside the team', async () => {
+      await expect(
+        service.create('c1', 'lead', { date: '2025-06-16', type: 'REGULAR', userId: 'outsider' } as any, team),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.attendance.create).not.toHaveBeenCalled();
+    });
+
+    it('the list and the bulk change touch only the team', async () => {
+      mockPrisma.attendance.count.mockResolvedValue(0);
+      mockPrisma.attendance.findMany.mockResolvedValue([]);
+      mockPrisma.user.findMany.mockResolvedValue([]);
+      mockPrisma.leave.findMany.mockResolvedValue([]);
+      await service.findAll('c1', {} as any, team);
+      expect(mockPrisma.attendance.count.mock.calls[0][0].where.userId).toEqual({ in: ['lead', 'dev1'] });
+
+      mockPrisma.site.findFirst.mockResolvedValue({ id: 's1' });
+      mockPrisma.attendance.updateMany.mockResolvedValue({ count: 0 });
+      await service.bulkUpdate('c1', { ids: ['a1'], siteId: 's1' } as any, team);
+      expect(mockPrisma.attendance.updateMany.mock.calls[0][0].where.userId).toEqual({ in: ['lead', 'dev1'] });
+    });
+
+    it('the month grid shows only the team', async () => {
+      mockPrisma.userCompany.findMany.mockResolvedValue([]);
+      mockPrisma.attendance.findMany.mockResolvedValue([]);
+      mockPrisma.leave.findMany.mockResolvedValue([]);
+      mockPrisma.payroll.findMany.mockResolvedValue([]);
+      await service.getMonthOverview('c1', '2025-06', undefined, undefined, '2025-06-03', team);
+      expect(mockPrisma.userCompany.findMany.mock.calls[0][0].where.userId).toEqual({ in: ['lead', 'dev1'] });
+      expect(mockPrisma.attendance.findMany.mock.calls[0][0].where.userId).toEqual({ in: ['lead', 'dev1'] });
+      expect(mockPrisma.leave.findMany.mock.calls[0][0].where.userId).toEqual({ in: ['lead', 'dev1'] });
+    });
+  });
+
+  describe('from home', () => {
+    const settings = (remoteWorkEnabled: boolean) => ({
+      breakMinutes: 60,
+      workDayHours: 8,
+      hoursToleranceMinutes: 30,
+      remoteWorkEnabled,
+    });
+
+    it('is refused while the company has not switched it on', async () => {
+      jest.spyOn(service['hrSettings'], 'get').mockResolvedValue(settings(false) as never);
+      await expect(service.checkIn('c1', 'u1', undefined, undefined, true)).rejects.toThrow(BadRequestException);
+      await expect(
+        service.create('c1', 'u1', { date: '2025-06-16', type: 'REMOTE', userId: 'u1' } as any),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.attendance.create).not.toHaveBeenCalled();
+    });
+
+    it('checks in without a site even when one is sent along', async () => {
+      jest.spyOn(service['hrSettings'], 'get').mockResolvedValue(settings(true) as never);
+      mockPrisma.attendance.findFirst.mockResolvedValue(null);
+      mockPrisma.attendance.create.mockResolvedValue({ id: 'a1' });
+
+      await service.checkIn('c1', 'u1', 'site-1', undefined, true);
+
+      expect(mockPrisma.site.findFirst).not.toHaveBeenCalled();
+      const data = mockPrisma.attendance.create.mock.calls[0][0].data;
+      expect(data.type).toBe('REMOTE');
+      expect(data.siteId).toBeUndefined();
+    });
+
+    it('a record switched to "from home" loses its site', async () => {
+      jest.spyOn(service['hrSettings'], 'get').mockResolvedValue(settings(true) as never);
+      mockPrisma.attendance.findFirst.mockResolvedValue({
+        id: 'a1', userId: 'u1', date: new Date('2025-06-16T00:00:00Z'), checkIn: null, checkOut: null, workedMinutes: null,
+      });
+      mockPrisma.attendance.findMany.mockResolvedValue([]);
+      mockPrisma.attendance.update.mockResolvedValue({ id: 'a1', userId: 'u1' });
+      mockPrisma.user.findUnique.mockResolvedValue({ id: 'u1' });
+
+      await service.update('c1', 'a1', { type: 'REMOTE', siteId: 'site-1' } as any);
+
+      const data = mockPrisma.attendance.update.mock.calls[0][0].data;
+      expect(data.type).toBe('REMOTE');
+      expect(data.siteId).toBeNull();
+    });
+
+    it('a record moved to a site in bulk is no longer "from home"', async () => {
+      mockPrisma.site.findFirst.mockResolvedValue({ id: 's1' });
+      mockPrisma.attendance.updateMany.mockResolvedValue({ count: 2 });
+
+      await service.bulkUpdate('c1', { ids: ['a1', 'a2'], siteId: 's1' } as any);
+
+      expect(mockPrisma.attendance.updateMany).toHaveBeenLastCalledWith({
+        where: { companyId: 'c1', id: { in: ['a1', 'a2'] }, type: 'REMOTE' },
+        data: { type: 'REGULAR' },
+      });
+    });
+  });
+
   describe('checkIn', () => {
     it('refuses a check-in for a future date', async () => {
       const dayAfter = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
@@ -830,6 +934,29 @@ describe('AttendanceService', () => {
   });
 
   describe('getMonthOverview', () => {
+    it('counts an approved work-from-home day as a worked day with the standard hours', async () => {
+      mockPrisma.userCompany.findMany.mockResolvedValue([
+        { hourlyRate: 10, position: null, user: { id: 'u1', firstName: 'Иван', lastName: 'Иванов', isActive: true } },
+      ]);
+      mockPrisma.attendance.findMany.mockResolvedValue([
+        // 3 June: the person checked in anyway — the record wins, no doubling
+        { id: 'a1', userId: 'u1', date: new Date('2025-06-03T00:00:00Z'), checkIn: new Date('2025-06-03T06:00:00Z'), checkOut: new Date('2025-06-03T10:00:00Z'), workedMinutes: 240, siteId: null, site: null },
+      ]);
+      mockPrisma.leave.findMany.mockResolvedValue([
+        // Mon 2 June – Tue 3 June from home, plus a stray weekend day that must not count
+        { userId: 'u1', type: 'REMOTE', startDate: new Date('2025-06-01T00:00:00Z'), endDate: new Date('2025-06-03T00:00:00Z'), halfDay: false },
+      ]);
+      mockPrisma.payroll.findMany.mockResolvedValue([]);
+
+      const r = await service.getMonthOverview('c1', '2025-06', undefined, undefined, '2025-06-03');
+      const u1 = r.employees[0];
+
+      expect(u1.cells['2025-06-01']).toBeUndefined(); // Sunday
+      expect(u1.cells['2025-06-02']).toMatchObject({ remote: 1, minutes: 480, leave: null });
+      expect(u1.cells['2025-06-03']).toMatchObject({ remote: 1, minutes: 240 });
+      expect(u1.totals).toMatchObject({ presentDays: 2, remoteDays: 2, leaveDays: 0, missingDays: 0 });
+    });
+
     it('rejects a malformed month', async () => {
       await expect(service.getMonthOverview('c1', '2025-13')).rejects.toThrow(BadRequestException);
       await expect(service.getMonthOverview('c1', 'junk')).rejects.toThrow(BadRequestException);
@@ -870,6 +997,7 @@ describe('AttendanceService', () => {
         presentDays: 2,
         minutes: 480,
         leaveDays: 0,
+        remoteDays: 0,
         missingDays: 19,
         expectedMinutes: 9600,
         diffMinutes: -9120,
@@ -891,6 +1019,7 @@ describe('AttendanceService', () => {
         presentDays: 0,
         minutes: 0,
         leaveDays: 3,
+        remoteDays: 0,
         missingDays: 18,
         expectedMinutes: 8640,
         diffMinutes: -8640,

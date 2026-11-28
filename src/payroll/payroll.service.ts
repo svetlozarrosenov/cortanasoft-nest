@@ -85,22 +85,36 @@ export class PayrollService {
       if (isWorkingDay(d)) workingDays++;
     }
 
-    const workedDays = new Set(
+    const workedKeys = new Set(
       attendances.map((a) => a.date.toISOString().slice(0, 10)),
-    ).size;
+    );
 
     // Отсъствия само в работни дни на месеца (отпуските могат да минават границата)
     const leaveDays = { vacation: 0, sick: 0, unpaid: 0, other: 0 };
+    let remoteDays = 0;
+    const todayKey = new Date().toLocaleDateString('en-CA', {
+      timeZone: 'Europe/Sofia',
+    });
     for (const d of days) {
       if (!isWorkingDay(d)) continue;
       const l = leaves.find((x) => x.startDate <= d && x.endDate >= d);
       if (!l) continue;
       const w = l.halfDay ? 0.5 : 1;
+      // Work from home is a paid working day: it counts as worked, with or
+      // without an attendance record for the day
+      if (l.type === 'REMOTE') {
+        // Like attendance itself, a home day counts only once it has come
+        if (d.toISOString().slice(0, 10) > todayKey) continue;
+        remoteDays += w;
+        workedKeys.add(d.toISOString().slice(0, 10));
+        continue;
+      }
       if (l.type === 'ANNUAL') leaveDays.vacation += w;
       else if (l.type === 'SICK') leaveDays.sick += w;
       else if (l.type === 'UNPAID') leaveDays.unpaid += w;
       else leaveDays.other += w;
     }
+    const workedDays = workedKeys.size;
 
     const hourlyRate = member.hourlyRate ?? member.position?.hourlyRate ?? null;
     const dailyRate = hourlyRate != null ? round2(Number(hourlyRate) * workDayHours) : null;
@@ -121,6 +135,7 @@ export class PayrollService {
       workingDays,
       workedDays,
       leaveDays,
+      remoteDays,
       workDayHours,
       hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
       dailyRate,

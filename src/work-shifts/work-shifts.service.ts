@@ -74,6 +74,37 @@ export class WorkShiftsService {
     return d === 0 ? 7 : d;
   }
 
+  /**
+   * The schedule is a plan: it is written from today on. A shift for a past
+   * day would never turn into attendance (the nightly job only takes the new
+   * day), so it is refused — the past is recorded in Attendance.
+   */
+  private assertNotPast(dateKey: string) {
+    if (dateKey < AttendanceService.todayKey()) {
+      throw new BadRequestException(ErrorMessages.workShifts.pastDate);
+    }
+  }
+
+  /**
+   * The nightly job has already passed for today, so a shift that lands on
+   * today would wait for a run that never comes. Where the company turns
+   * shifts into attendance, do it now. Never fails the caller.
+   */
+  private async reportTodayIfAuto(companyId: string, dateKeys: string[]) {
+    const today = AttendanceService.todayKey();
+    if (!dateKeys.includes(today)) return;
+    try {
+      const settings = await this.hrSettings.get(companyId);
+      if (settings.autoAttendanceFromSchedule) {
+        await this.autoReportDay(companyId, today);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Auto attendance for today failed (${companyId}): ${(error as Error).message}`,
+      );
+    }
+  }
+
   private async assertSite(companyId: string, siteId: string) {
     const site = await this.prisma.site.findFirst({
       where: { id: siteId, companyId },
@@ -128,7 +159,22 @@ export class WorkShiftsService {
   /** Почивката по подразбиране от HR > Настройки (за формата и часовете) */
   async settings(companyId: string) {
     const s = await this.hrSettings.get(companyId);
-    return { breakStart: s.breakStart, breakEnd: s.breakEnd };
+    return {
+      breakStart: s.breakStart,
+      breakEnd: s.breakEnd,
+      // Whether "From home" is offered in the shift form
+      remoteWorkEnabled: s.remoteWorkEnabled,
+    };
+  }
+
+  /** "From home" shifts exist only where the company switched it on */
+  private async assertRemoteAllowed(companyId: string) {
+    const s = await this.hrSettings.get(companyId);
+    if (!s.remoteWorkEnabled) {
+      throw new BadRequestException(
+        'Работата от вкъщи не е включена за фирмата (HR > Настройки)',
+      );
+    }
   }
 
   /** Имената на служителите за списъка (без релация в модела) */
@@ -198,6 +244,8 @@ export class WorkShiftsService {
       where: {
         companyId,
         status: 'APPROVED',
+        // Working from home is a working day, not an absence
+        type: { not: 'REMOTE' },
         userId: { in: [...new Set(shifts.map((s) => s.userId))] },
         startDate: { lte: new Date(Math.max(...dates)) },
         endDate: { gte: new Date(Math.min(...dates)) },
@@ -260,7 +308,9 @@ export class WorkShiftsService {
           userId: shift.userId,
           date: dateKey,
           dates: [dateKey],
-          siteId: shift.siteId ?? undefined,
+          // A shift planned from home becomes attendance from home
+          ...(shift.remote && { type: 'REMOTE' }),
+          siteId: shift.remote ? undefined : (shift.siteId ?? undefined),
           startTime: shift.startTime,
           endTime: shift.endTime,
           ...(useBreak && { breakStart, breakEnd }),
@@ -347,9 +397,16 @@ export class WorkShiftsService {
   async create(companyId: string, dto: CreateWorkShiftDto) {
     this.assertTimes(dto.startTime, dto.endTime);
     this.assertBreak(dto.startTime, dto.endTime, dto.breakStart, dto.breakEnd);
+    // At home or at a site, never both
+    const remote = !!dto.remote;
+    if (remote) {
+      await this.assertRemoteAllowed(companyId);
+      dto = { ...dto, siteId: undefined };
+    }
     if (dto.siteId) await this.assertSite(companyId, dto.siteId);
     const userIds = await this.assertEmployees(companyId, dto.userIds);
 
+    this.assertNotPast(dto.date);
     const until = dto.repeatUntil ?? dto.date;
     if (until < dto.date) {
       throw new BadRequestException(ErrorMessages.workShifts.invalidRange);
@@ -404,6 +461,7 @@ export class WorkShiftsService {
         rows.push({
           companyId,
           siteId: dto.siteId ?? null,
+          remote,
           userId,
           date: this.dayKey(date),
           startTime: dto.startTime,
@@ -417,6 +475,7 @@ export class WorkShiftsService {
     }
     if (rows.length > 0) {
       await this.prisma.workShift.createMany({ data: rows });
+      await this.reportTodayIfAuto(companyId, dates);
     }
     return {
       created: rows.length,
@@ -454,6 +513,19 @@ export class WorkShiftsService {
     scope: 'one' | 'following' = 'one',
   ) {
     const shift = await this.findOne(companyId, id);
+    // A past shift is history: it can be deleted, not rewritten or moved,
+    // and nothing is moved into the past
+    if (this.isoDate(shift.date) < AttendanceService.todayKey()) {
+      throw new BadRequestException(ErrorMessages.workShifts.pastShiftLocked);
+    }
+    if (dto.date) this.assertNotPast(dto.date);
+    if (dto.remote) {
+      await this.assertRemoteAllowed(companyId);
+      dto = { ...dto, siteId: null };
+    } else if (dto.siteId && dto.remote === undefined) {
+      // Moving a home shift to a site takes it out of "from home"
+      dto = { ...dto, remote: false };
+    }
     if (dto.siteId) await this.assertSite(companyId, dto.siteId);
     if (dto.userId) await this.assertEmployees(companyId, [dto.userId]);
     const startTime = dto.startTime ?? shift.startTime;
@@ -469,6 +541,7 @@ export class WorkShiftsService {
       userId?: string;
     } = {
       ...(dto.siteId !== undefined && { siteId: dto.siteId }),
+      ...(dto.remote !== undefined && { remote: dto.remote }),
       ...(dto.userId && { userId: dto.userId }),
       ...(dto.startTime && { startTime: dto.startTime }),
       ...(dto.endTime && { endTime: dto.endTime }),
@@ -492,6 +565,9 @@ export class WorkShiftsService {
         ...(dto.date && { date: this.dayKey(dto.date), seriesId: null }),
       },
     });
+    await this.reportTodayIfAuto(companyId, [
+      dto.date ?? this.isoDate(shift.date),
+    ]);
     return { updated: 1 };
   }
 
@@ -547,13 +623,21 @@ export class WorkShiftsService {
         (t) => `${t.userId}|${t.siteId}|${this.isoDate(t.date)}|${t.startTime}`,
       ),
     );
+    const today = AttendanceService.todayKey();
+    // A week that is entirely over cannot be planned any more
+    if (this.addDays(dto.toWeek, 6) < today) {
+      throw new BadRequestException(ErrorMessages.workShifts.pastDate);
+    }
     const rows: Prisma.WorkShiftCreateManyInput[] = [];
     for (const s of source) {
       const date = this.addDays(this.isoDate(s.date), offset);
+      // In the current week only today and the days ahead are filled
+      if (date < today) continue;
       if (taken.has(`${s.userId}|${s.siteId}|${date}|${s.startTime}`)) continue;
       rows.push({
         companyId,
         siteId: s.siteId,
+        remote: s.remote,
         userId: s.userId,
         date: this.dayKey(date),
         startTime: s.startTime,
@@ -564,7 +648,13 @@ export class WorkShiftsService {
         seriesId: s.seriesId,
       });
     }
-    if (rows.length > 0) await this.prisma.workShift.createMany({ data: rows });
+    if (rows.length > 0) {
+      await this.prisma.workShift.createMany({ data: rows });
+      await this.reportTodayIfAuto(
+        companyId,
+        rows.map((r) => this.isoDate(r.date as Date)),
+      );
+    }
     return { created: rows.length, skipped: source.length - rows.length };
   }
 }

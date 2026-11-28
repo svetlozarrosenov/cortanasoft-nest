@@ -31,11 +31,14 @@ import {
   RequireDelete,
   RequireAnyPermission,
 } from '../common/guards/permissions.guard';
+import { HrScopeGuard, Scope } from '../common/hr-scope/hr-scope.guard';
+import { assertInScope } from '../common/hr-scope/hr-scope.service';
+import type { HrScope } from '../common/hr-scope/hr-scope.service';
 import { ExportService } from '../common/export/export.service';
 import type { ExportFormat } from '../common/export/export.service';
 
 @Controller('companies/:companyId/attendance')
-@UseGuards(JwtAuthGuard, CompanyAccessGuard, PermissionsGuard)
+@UseGuards(JwtAuthGuard, CompanyAccessGuard, PermissionsGuard, HrScopeGuard)
 export class CompanyAttendanceController {
   constructor(
     private readonly attendanceService: AttendanceService,
@@ -50,8 +53,9 @@ export class CompanyAttendanceController {
     @Param('companyId') companyId: string,
     @Request() req: any,
     @Body() dto: CreateAttendanceDto,
+    @Scope() scope: HrScope,
   ) {
-    return this.attendanceService.create(companyId, req.user.id, dto);
+    return this.attendanceService.create(companyId, req.user.id, dto, scope);
   }
 
   @Get()
@@ -59,8 +63,9 @@ export class CompanyAttendanceController {
   findAll(
     @Param('companyId') companyId: string,
     @Query() query: QueryAttendanceDto,
+    @Scope() scope: HrScope,
   ) {
-    return this.attendanceService.findAll(companyId, query);
+    return this.attendanceService.findAll(companyId, query, scope);
   }
 
   // ==================== „Моите присъствия" ====================
@@ -103,6 +108,7 @@ export class CompanyAttendanceController {
     @Query('userId') userId?: string,
     @Query('siteId') siteId?: string,
     @Query('today') today?: string,
+    @Scope() scope?: HrScope,
   ) {
     return this.attendanceService.getMonthOverview(
       companyId,
@@ -110,6 +116,7 @@ export class CompanyAttendanceController {
       userId || undefined,
       siteId || undefined,
       today || undefined,
+      scope,
     );
   }
 
@@ -133,8 +140,12 @@ export class CompanyAttendanceController {
     { module: 'hr', page: 'attendance', action: 'view' },
     { module: 'sites', page: 'sites', action: 'view' },
   )
-  live(@Param('companyId') companyId: string, @Query('date') date?: string) {
-    return this.attendanceService.findOpenIntervals(companyId, date);
+  live(
+    @Param('companyId') companyId: string,
+    @Query('date') date?: string,
+    @Scope() scope?: HrScope,
+  ) {
+    return this.attendanceService.findOpenIntervals(companyId, date, scope);
   }
 
   // Календарна информация за чиповете в „от–до" формата: работен ден /
@@ -147,7 +158,9 @@ export class CompanyAttendanceController {
     @Query('dateFrom') dateFrom: string,
     @Query('dateTo') dateTo: string,
     @Request() req: any,
+    @Scope() scope: HrScope,
   ) {
+    assertInScope(scope, userId || req.user.id, 'Employee');
     return this.attendanceService.getDayInfo(
       companyId,
       userId || req.user.id,
@@ -163,7 +176,9 @@ export class CompanyAttendanceController {
     @Query('userId') userId: string,
     @Query('dateFrom') dateFrom: string,
     @Query('dateTo') dateTo: string,
+    @Scope() scope: HrScope,
   ) {
+    assertInScope(scope, userId, 'Employee');
     return this.attendanceService.getSummary(
       companyId,
       userId,
@@ -179,8 +194,9 @@ export class CompanyAttendanceController {
     @Query() query: QueryAttendanceDto,
     @Query('format') format: ExportFormat = 'xlsx',
     @Res({ passthrough: true }) res: Response,
+    @Scope() scope: HrScope,
   ) {
-    const { data } = await this.attendanceService.findAll(companyId, { ...query, page: 1, limit: 100000 } as any);
+    const { data } = await this.attendanceService.findAll(companyId, { ...query, page: 1, limit: 100000 } as any, scope);
     const columns = [
       { header: 'First Name', key: 'user.firstName', width: 20 },
       { header: 'Last Name', key: 'user.lastName', width: 20 },
@@ -207,14 +223,19 @@ export class CompanyAttendanceController {
   bulkUpdate(
     @Param('companyId') companyId: string,
     @Body() dto: BulkUpdateAttendanceDto,
+    @Scope() scope: HrScope,
   ) {
-    return this.attendanceService.bulkUpdate(companyId, dto);
+    return this.attendanceService.bulkUpdate(companyId, dto, scope);
   }
 
   @Get(':id')
   @RequireView('hr', 'attendance')
-  findOne(@Param('companyId') companyId: string, @Param('id') id: string) {
-    return this.attendanceService.findOne(companyId, id);
+  findOne(
+    @Param('companyId') companyId: string,
+    @Param('id') id: string,
+    @Scope() scope: HrScope,
+  ) {
+    return this.attendanceService.findOne(companyId, id, scope);
   }
 
   @Patch(':id')
@@ -223,14 +244,19 @@ export class CompanyAttendanceController {
     @Param('companyId') companyId: string,
     @Param('id') id: string,
     @Body() dto: UpdateAttendanceDto,
+    @Scope() scope: HrScope,
   ) {
-    return this.attendanceService.update(companyId, id, dto);
+    return this.attendanceService.update(companyId, id, dto, scope);
   }
 
   @Delete(':id')
   @RequireDelete('hr', 'attendance')
-  remove(@Param('companyId') companyId: string, @Param('id') id: string) {
-    return this.attendanceService.remove(companyId, id);
+  remove(
+    @Param('companyId') companyId: string,
+    @Param('id') id: string,
+    @Scope() scope: HrScope,
+  ) {
+    return this.attendanceService.remove(companyId, id, scope);
   }
 
   // ==================== Check In/Out ====================
@@ -250,6 +276,7 @@ export class CompanyAttendanceController {
       req.user.id,
       dto?.siteId,
       dto?.date,
+      dto?.remote,
     );
   }
 

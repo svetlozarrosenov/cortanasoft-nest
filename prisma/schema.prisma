@@ -232,6 +232,8 @@ model Company {
   employeeAdvances             EmployeeAdvance[]
   payrolls                     Payroll[]
   performanceReviews           PerformanceReview[]
+  reviewCycles                 ReviewCycle[]
+  reviewTemplates              ReviewTemplate[]
   tickets                      Ticket[]
   sprints                      Sprint[]
   sprintMembers                SprintMember[]
@@ -784,8 +786,20 @@ model UserCompany {
   position   Position? @relation(fields: [positionId], references: [id], onDelete: SetNull)
   hourlyRate Decimal?  @db.Decimal(10, 4)
 
+  // Direct manager ("reports to") inside the same company. Drives the org
+  // chart; null = top of the tree.
+  managerId String?
+  manager   UserCompany?  @relation("UserCompanyManager", fields: [managerId], references: [id], onDelete: SetNull)
+  reports   UserCompany[] @relation("UserCompanyManager")
+
+  // Whose data this person sees in the HR pages their role allows. The role
+  // says WHAT, this says FOR WHOM; it only ever narrows. ALL for everyone
+  // until the company's HR changes it on the org chart.
+  hrScope HrScope @default(ALL)
+
   @@unique([userId, companyId])
   @@unique([companyId, workEmail])
+  @@index([managerId])
   @@map("user_companies")
 }
 
@@ -813,6 +827,10 @@ model HrSettings {
   // пипа само изключенията. Одобрен отпуск има приоритет. Opt-in — по
   // подразбиране изключено, фирми без графици не са засегнати.
   autoAttendanceFromSchedule Boolean @default(false)
+
+  // Opt-in: adds "Work from home" as an absence type (a paid working day).
+  // Off for every existing company.
+  remoteWorkEnabled Boolean @default(false)
 
   companyId String  @unique
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -998,6 +1016,9 @@ model WorkShift {
   // Обектът е незадължителен — смяна без обект (офис, без право за Обекти)
   siteId String?
   site   Site?   @relation(fields: [siteId], references: [id], onDelete: SetNull)
+
+  // Planned from home instead of at a site (never both)
+  remote Boolean @default(false)
 
   userId String
 
@@ -2732,125 +2753,127 @@ model ProformaItem {
 // ==================== HR Performance ====================
 
 // Тип на оценката
-enum PerformanceReviewType {
-  PROBATION // Изпитателен срок
-  QUARTERLY // Тримесечна
-  SEMI_ANNUAL // Полугодишна
-  ANNUAL // Годишна
-  PROJECT // Проектна
-  SELF_ASSESSMENT // Самооценка
-}
 
 // Статус на оценката
-enum PerformanceReviewStatus {
-  DRAFT // Чернова
-  PENDING // Изчаква преглед
-  IN_PROGRESS // В процес на оценка
-  COMPLETED // Завършена
-  CANCELLED // Анулирана
-}
 
 // Рейтинг (оценка)
-enum PerformanceRating {
-  EXCEPTIONAL // Изключително (5)
-  EXCEEDS // Надхвърля очакванията (4)
-  MEETS // Отговаря на очакванията (3)
-  NEEDS_IMPROVEMENT // Нуждае се от подобрение (2)
-  UNSATISFACTORY // Незадоволително (1)
-}
 
 // Оценка на представянето
-model PerformanceReview {
-  id     String                  @id @default(cuid())
-  title  String // Заглавие (напр. "Годишна оценка 2024")
-  type   PerformanceReviewType // Тип на оценката
-  status PerformanceReviewStatus @default(DRAFT)
+// ==================== Performance reviews ====================
+// A cycle is launched by HR for many people at once. Each participant gets
+// one review: the employee's self-assessment, the manager's assessment,
+// sharing and the employee's acknowledgement.
 
-  // Период на оценката
-  periodStart DateTime // Начало на периода
-  periodEnd   DateTime // Край на периода
-  reviewDate  DateTime? // Дата на провеждане
+enum ReviewCycleStatus {
+  DRAFT // being prepared, nobody notified
+  ACTIVE // launched: people are filling in
+  CLOSED // locked, read-only
+}
 
-  // Служител
-  userId String // Оценяван служител
-  user   User   @relation("UserPerformanceReviews", fields: [userId], references: [id], onDelete: Cascade)
+// Reusable questionnaire. A cycle takes a snapshot of it at launch, so later
+// edits never change a cycle that is already running.
+model ReviewTemplate {
+  id          String  @id @default(cuid())
+  name        String
+  description String?
 
-  // Оценител (мениджър)
-  reviewerId String? // Кой прави оценката
-  reviewer   User?   @relation("ReviewerPerformanceReviews", fields: [reviewerId], references: [id], onDelete: SetNull)
+  // [{ id, type: "TEXT" | "RATING", title, help?, audience: "BOTH" | "SELF" | "MANAGER", required }]
+  questions Json
+  // Rating scale, lowest first: [{ value: 1, label: "…" }, …] (3 to 5 points)
+  scale     Json
 
-  // Общи оценки
-  overallRating PerformanceRating? // Обща оценка
-  overallScore  Decimal?           @db.Decimal(3, 2) // Числова оценка (1.00-5.00)
-
-  // Текстови полета
-  achievements     String? // Постижения през периода
-  areasToImprove   String? // Области за подобрение
-  managerComments  String? // Коментари на мениджъра
-  employeeComments String? // Коментари на служителя
-  developmentPlan  String? // План за развитие
-
-  // Цели за следващия период
-  nextPeriodGoals String? // Цели за следващия период
-
-  // Компания
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
-  // Елементи на оценката (KPIs, компетенции)
-  items PerformanceReviewItem[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  // Одит
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  completedAt DateTime? // Кога е завършена
+  @@index([companyId])
+  @@map("review_templates")
+}
 
-  @@unique([companyId, userId, periodStart, periodEnd, type])
+model ReviewCycle {
+  id     String            @id @default(cuid())
+  name   String
+  status ReviewCycleStatus @default(DRAFT)
+
+  // The period being reviewed
+  periodStart DateTime @db.Date
+  periodEnd   DateTime @db.Date
+
+  // Soft deadlines (reminders and "overdue" marks; nothing locks until the cycle is closed)
+  selfDueAt    DateTime? @db.Date
+  managerDueAt DateTime? @db.Date
+
+  includeSelf Boolean @default(true) // employees write a self-assessment
+  useRating   Boolean @default(true) // an overall rating is given
+  requireAck  Boolean @default(true) // the employee acknowledges the shared review
+
+  // Snapshot of the questionnaire taken from the template
+  questions Json
+  scale     Json
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  createdById String?
+  launchedAt  DateTime?
+  closedAt    DateTime?
+
+  reviews PerformanceReview[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   @@index([companyId, status])
+  @@map("review_cycles")
+}
+
+model PerformanceReview {
+  id String @id @default(cuid())
+
+  cycleId String
+  cycle   ReviewCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+
+  // The person being reviewed
+  userId String
+  user   User   @relation("UserPerformanceReviews", fields: [userId], references: [id], onDelete: Cascade)
+
+  // Who writes the manager assessment: the direct manager at launch, HR may change it
+  reviewerId String?
+  reviewer   User?   @relation("ReviewerPerformanceReviews", fields: [reviewerId], references: [id], onDelete: SetNull)
+
+  // Answers keyed by question id: { [questionId]: { text?: string, rating?: number } }
+  selfAnswers    Json @default("{}")
+  managerAnswers Json @default("{}")
+
+  selfRating  Int? // the employee's own overall rating
+  finalRating Int? // the manager's overall rating — the result of the review
+
+  // Seen by the reviewer and HR only, never by the employee
+  privateNote String?
+
+  selfSubmittedAt    DateTime?
+  managerSubmittedAt DateTime?
+  sharedAt           DateTime? // the manager's assessment becomes visible to the employee
+  acknowledgedAt     DateTime?
+  employeeComment    String? // written by the employee when acknowledging
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([cycleId, userId])
   @@index([companyId, userId])
   @@index([companyId, reviewerId])
   @@map("performance_reviews")
 }
 
 // Тип на елемент от оценката
-enum PerformanceItemType {
-  KPI // Ключов показател за ефективност
-  COMPETENCY // Компетенция
-  GOAL // Цел
-  BEHAVIOR // Поведение
-}
 
 // Елемент от оценка на представянето
-model PerformanceReviewItem {
-  id       String            @id @default(cuid())
-  reviewId String
-  review   PerformanceReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
-
-  type        PerformanceItemType // Тип на елемента
-  name        String // Име (напр. "Продажби", "Комуникация")
-  description String? // Описание
-  weight      Decimal             @default(1) @db.Decimal(5, 2) // Тегло в общата оценка (%)
-
-  // Целеви и постигнати стойности (за KPI/цели)
-  targetValue String? // Целева стойност
-  actualValue String? // Постигната стойност
-
-  // Оценка
-  rating   PerformanceRating? // Рейтинг
-  score    Decimal?           @db.Decimal(3, 2) // Числова оценка (1.00-5.00)
-  comments String? // Коментари
-
-  // Самооценка на служителя
-  selfRating   PerformanceRating? // Самооценка
-  selfScore    Decimal?           @db.Decimal(3, 2)
-  selfComments String?
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@index([reviewId])
-  @@map("performance_review_items")
-}
 
 // ==================== СПРИНТОВЕ И ЛОГВАНЕ НА ВРЕМЕ ====================
 
@@ -3185,6 +3208,15 @@ enum LeaveType {
   MATERNITY // Майчинство
   PATERNITY // Бащинство
   OTHER // Друг
+  REMOTE // Работа от вкъщи — платен работен ден, не е отпуск и не пипа баланса
+}
+
+// Whose data a person sees in the HR pages (set on the org chart)
+enum HrScope {
+  ALL // everyone in the company
+  TEAM // themselves + everyone below them in the org chart
+  DIRECT // themselves + their direct reports only
+  SELF // only themselves
 }
 
 // Статус на молба за отпуска

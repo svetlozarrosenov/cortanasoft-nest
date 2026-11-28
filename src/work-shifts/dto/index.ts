@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
@@ -38,6 +39,11 @@ export class CreateWorkShiftDto {
   @IsString()
   @IsOptional()
   siteId?: string;
+
+  // Planned from home instead of at a site (company opt-in)
+  @IsBoolean()
+  @IsOptional()
+  remote?: boolean;
 
   // Няколко души на един обект наведнъж (бригада)
   @IsArray()
@@ -107,6 +113,10 @@ export class UpdateWorkShiftDto {
   @IsString()
   @IsOptional()
   siteId?: string | null;
+
+  @IsBoolean()
+  @IsOptional()
+  remote?: boolean;
 
   @IsString()
   @IsOptional()

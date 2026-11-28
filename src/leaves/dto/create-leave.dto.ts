@@ -16,6 +16,8 @@ export enum LeaveType {
   MATERNITY = 'MATERNITY',
   PATERNITY = 'PATERNITY',
   OTHER = 'OTHER',
+  // Work from home: a paid working day, not a leave
+  REMOTE = 'REMOTE',
 }
 
 export class CreateLeaveDto {

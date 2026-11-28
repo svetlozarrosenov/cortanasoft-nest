@@ -11,6 +11,7 @@ export const HR_SETTINGS_DEFAULTS = {
   leaveMaxBackdateDays: 90,
   leaveMinNoticeDays: 0,
   autoAttendanceFromSchedule: false,
+  remoteWorkEnabled: false,
 };
 
 const toMinutes = (hhmm: string) => {
@@ -79,6 +80,7 @@ export class HrSettingsService {
       leaveMinNoticeDays: dto.leaveMinNoticeDays ?? current.leaveMinNoticeDays,
       autoAttendanceFromSchedule:
         dto.autoAttendanceFromSchedule ?? current.autoAttendanceFromSchedule,
+      remoteWorkEnabled: dto.remoteWorkEnabled ?? current.remoteWorkEnabled,
     };
     const start = toMinutes(next.workDayStart);
     const end = toMinutes(next.workDayEnd);
