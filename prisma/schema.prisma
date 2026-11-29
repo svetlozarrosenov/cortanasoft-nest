@@ -3733,15 +3733,18 @@ model AcceptanceProtocol {
   total     Decimal? @db.Decimal(12, 2)
 
   // Опционални връзки — orderId позволява иконката в Sales да отваря същия протокол.
-  orderId        String?
-  order          Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  invoiceId      String?
-  invoice        Invoice?      @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
-  serviceOrderId String?
-  serviceOrder   ServiceOrder? @relation(fields: [serviceOrderId], references: [id], onDelete: SetNull)
+  orderId         String?
+  order           Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  invoiceId       String?
+  invoice         Invoice?       @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  serviceOrderId  String?
+  serviceOrder    ServiceOrder?  @relation(fields: [serviceOrderId], references: [id], onDelete: SetNull)
+  // Hand-over of equipment to an employee: lights the icon in the register
+  employeeIssueId String?
+  employeeIssue   EmployeeIssue? @relation(fields: [employeeIssueId], references: [id], onDelete: SetNull)
   // Само за сервизни заявки: приемен (intake) или предавателен (handover)
   // протокол — иконите в списъка на заявките светят по това поле.
-  serviceKind    String?
+  serviceKind     String?
 
   notes String? @db.Text
 
@@ -3760,6 +3763,7 @@ model AcceptanceProtocol {
   @@index([companyId, status])
   @@index([companyId, documentDate])
   @@index([orderId])
+  @@index([employeeIssueId])
   @@map("acceptance_protocols")
 }
 
@@ -6027,6 +6031,9 @@ model EmployeeIssue {
   issuedBy   User?   @relation("EmployeeIssueIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
 
   items EmployeeIssueItem[]
+
+  // The hand-over protocol issued for this document (same kind as in sales)
+  acceptanceProtocols AcceptanceProtocol[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

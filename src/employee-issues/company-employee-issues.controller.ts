@@ -15,6 +15,7 @@ import {
   QueryEmployeeIssueItemsDto,
   ReturnEmployeeIssueDto,
 } from './dto';
+import { CreateAcceptanceProtocolDto } from '../acceptance-protocols/dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
 import {
@@ -24,6 +25,7 @@ import {
   RequireEdit,
   RequireDelete,
   RequireAnyPermission,
+  RequirePermissions,
 } from '../common/guards/permissions.guard';
 import { HrScopeGuard, Scope } from '../common/hr-scope/hr-scope.guard';
 import type { HrScope } from '../common/hr-scope/hr-scope.service';
@@ -96,6 +98,24 @@ export class CompanyEmployeeIssuesController {
     @Scope() scope: HrScope,
   ) {
     return this.service.findOne(companyId, id, scope);
+  }
+
+  // Issues the hand-over protocol from the shared protocol form. Protocols are
+  // one feature across the product: it needs the Protocols right, as in sales.
+  @Post(':id/protocol')
+  @RequirePermissions(
+    { module: 'warehouse', page: 'employeeIssues', action: 'view' },
+    { module: 'erp', page: 'protocols', action: 'create' },
+  )
+  @HttpCode(HttpStatus.OK)
+  issueProtocol(
+    @Param('companyId') companyId: string,
+    @Param('id') id: string,
+    @CurrentUser() user: { id: string },
+    @Body() dto: CreateAcceptanceProtocolDto,
+    @Scope() scope: HrScope,
+  ) {
+    return this.service.issueProtocol(companyId, id, user.id, dto, scope);
   }
 
   @Post(':id/return')

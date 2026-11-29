@@ -5,6 +5,8 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { AcceptanceProtocolsService } from '../acceptance-protocols/acceptance-protocols.service';
+import { CreateAcceptanceProtocolDto } from '../acceptance-protocols/dto';
 import { ErrorMessages } from '../common/constants/error-messages';
 import { assertCompanyMember, assertOwned } from '../common/utils/assert-owned';
 import {
@@ -21,6 +23,14 @@ import {
 } from './dto';
 
 const USER_SELECT = { id: true, firstName: true, lastName: true } as const;
+
+// The live hand-over protocol of a document, if one has been issued
+const PROTOCOL_SELECT = {
+  where: { status: { not: 'CANCELLED' } },
+  orderBy: { createdAt: 'desc' },
+  take: 1,
+  select: { id: true, documentNumber: true, documentDate: true },
+} satisfies Prisma.EmployeeIssue$acceptanceProtocolsArgs;
 
 const ITEM_INCLUDE = {
   product: {
@@ -47,6 +57,7 @@ const ISSUE_INCLUDE = {
   location: { select: { id: true, name: true } },
   createdBy: { select: USER_SELECT },
   issuedBy: { select: USER_SELECT },
+  acceptanceProtocols: PROTOCOL_SELECT,
   items: { orderBy: { id: 'asc' }, include: ITEM_INCLUDE },
 } satisfies Prisma.EmployeeIssueInclude;
 
@@ -62,6 +73,7 @@ const ROW_INCLUDE = {
       user: { select: USER_SELECT },
       issuedBy: { select: USER_SELECT },
       location: { select: { id: true, name: true } },
+      acceptanceProtocols: PROTOCOL_SELECT,
     },
   },
 } satisfies Prisma.EmployeeIssueItemInclude;
@@ -89,7 +101,10 @@ export const heldQty = (item: { quantity: unknown; returnedQty: unknown }) =>
  */
 @Injectable()
 export class EmployeeIssuesService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private protocols: AcceptanceProtocolsService,
+  ) {}
 
   private async generateNumber(
     tx: Prisma.TransactionClient,
@@ -419,18 +434,50 @@ export class EmployeeIssuesService {
     query: QueryEmployeeIssueItemsDto,
     scope: HrScope,
   ) {
-    const { search, state = 'held', userId, page = 1, limit = 20 } = query;
+    const { search, state = 'all', userId, page = 1, limit = 20 } = query;
     const fields = this.prisma.employeeIssueItem.fields;
 
-    const where: Prisma.EmployeeIssueItemWhereInput = {
-      employeeIssue: {
-        companyId,
-        ...scopeWhere(scope),
-        ...(userId && { AND: [{ userId }] }),
-        ...(state === 'held' && { status: 'ISSUED' }),
+    // One status per item. An ended item is "lost" if any of it was lost,
+    // else "scrapped" if any was scrapped, else "returned".
+    const ended = { returnedQty: { gte: fields.quantity } };
+    const byState: Record<string, Prisma.EmployeeIssueItemWhereInput> = {
+      all: {},
+      held: {
+        employeeIssue: { status: 'ISSUED' },
+        returnedQty: { lt: fields.quantity },
       },
-      ...(state === 'held' && { returnedQty: { lt: fields.quantity } }),
-      ...(state === 'returned' && { returnedQty: { gte: fields.quantity } }),
+      returned: {
+        employeeIssue: { status: 'ISSUED' },
+        ...ended,
+        returns: { none: { outcome: { in: ['LOST', 'SCRAPPED'] } } },
+      },
+      scrapped: {
+        employeeIssue: { status: 'ISSUED' },
+        ...ended,
+        AND: [
+          { returns: { some: { outcome: 'SCRAPPED' } } },
+          { returns: { none: { outcome: 'LOST' } } },
+        ],
+      },
+      lost: {
+        employeeIssue: { status: 'ISSUED' },
+        ...ended,
+        returns: { some: { outcome: 'LOST' } },
+      },
+      cancelled: { employeeIssue: { status: 'CANCELLED' } },
+    };
+
+    const where: Prisma.EmployeeIssueItemWhereInput = {
+      AND: [
+        {
+          employeeIssue: {
+            companyId,
+            ...scopeWhere(scope),
+            ...(userId && { AND: [{ userId }] }),
+          },
+        },
+        byState[state],
+      ],
       ...(search && {
         OR: [
           { product: { name: { contains: search, mode: 'insensitive' } } },
@@ -443,7 +490,14 @@ export class EmployeeIssuesService {
           {
             employeeIssue: {
               OR: [
-                { issueNumber: { contains: search, mode: 'insensitive' } },
+                // The number people know is the protocol's, not our internal one
+                {
+                  acceptanceProtocols: {
+                    some: {
+                      documentNumber: { contains: search, mode: 'insensitive' },
+                    },
+                  },
+                },
                 { user: { firstName: { contains: search, mode: 'insensitive' } } },
                 { user: { lastName: { contains: search, mode: 'insensitive' } } },
               ],
@@ -589,6 +643,11 @@ export class EmployeeIssuesService {
             true,
           );
         }
+        // Its protocol no longer describes anything
+        await tx.acceptanceProtocol.updateMany({
+          where: { employeeIssueId: id, companyId, status: { not: 'CANCELLED' } },
+          data: { status: 'CANCELLED' },
+        });
         return tx.employeeIssue.update({
           where: { id },
           data: { status: 'CANCELLED' },
@@ -597,6 +656,48 @@ export class EmployeeIssuesService {
       },
       { timeout: 20000 },
     );
+  }
+
+  /**
+   * Issues the hand-over protocol for a document — the same protocol as in
+   * sales and service (shared numbering, list, form and template), linked to
+   * the assignment. One live protocol per document.
+   */
+  async issueProtocol(
+    companyId: string,
+    id: string,
+    actorId: string,
+    dto: CreateAcceptanceProtocolDto,
+    scope: HrScope,
+  ) {
+    const issue = await this.findOne(companyId, id, scope);
+    if (issue.status !== 'ISSUED') {
+      throw new BadRequestException('Зачисляването е анулирано');
+    }
+    if (issue.acceptanceProtocols[0]) {
+      throw new BadRequestException(
+        `За това зачисляване вече има протокол ${issue.acceptanceProtocols[0].documentNumber}`,
+      );
+    }
+    // The form's own contents; links to other documents are not taken from it
+    const protocol = await this.protocols.create(
+      companyId,
+      actorId,
+      {
+        ...dto,
+        customerId: undefined,
+        orderId: undefined,
+        invoiceId: undefined,
+        serviceOrderId: undefined,
+        serviceKind: undefined,
+      },
+      { employeeIssueId: issue.id },
+    );
+    return {
+      id: protocol.id,
+      documentNumber: protocol.documentNumber,
+      documentDate: protocol.documentDate,
+    };
   }
 
   // People of the company for the form: recipients (within the caller's

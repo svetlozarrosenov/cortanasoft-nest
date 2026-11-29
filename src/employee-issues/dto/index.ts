@@ -118,10 +118,10 @@ export class QueryEmployeeIssueItemsDto {
   @IsOptional()
   search?: string;
 
-  // held = still with the employee; returned = fully given back
-  @IsIn(['held', 'returned', 'all'])
+  // The item's status; 'all' (default) lists everything
+  @IsIn(['held', 'returned', 'scrapped', 'lost', 'cancelled', 'all'])
   @IsOptional()
-  state?: 'held' | 'returned' | 'all';
+  state?: 'held' | 'returned' | 'scrapped' | 'lost' | 'cancelled' | 'all';
 
   @IsString()
   @IsOptional()

@@ -105,6 +105,9 @@ export class AcceptanceProtocolsService {
     companyId: string,
     userId: string,
     dto: CreateAcceptanceProtocolDto,
+    // Set by the server only (never taken from the request): the equipment
+    // assignment this protocol belongs to
+    links: { employeeIssueId?: string } = {},
   ) {
     const { subtotal, vatAmount, total, itemsData } = this.buildItemsAndTotals(
       dto.items || [],
@@ -135,6 +138,7 @@ export class AcceptanceProtocolsService {
           invoiceId: dto.invoiceId || null,
           serviceOrderId: dto.serviceOrderId || null,
           serviceKind: dto.serviceKind || null,
+          employeeIssueId: links.employeeIssueId || null,
           notes: dto.notes || null,
           companyId,
           createdById: userId,
