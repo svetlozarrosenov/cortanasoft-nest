@@ -78,6 +78,8 @@ const sellableSerials = (
 ): Prisma.InventorySerialWhereInput => ({
   companyId,
   status: 'IN_STOCK',
+  // Company equipment (assigned to an employee before) is not for sale
+  internalUse: false,
   orderItems: {
     none: { order: { status: { notIn: ['CANCELLED', 'RETURNED'] } } },
   },

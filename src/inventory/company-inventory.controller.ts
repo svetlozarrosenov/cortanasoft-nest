@@ -65,6 +65,7 @@ export class CompanyInventoryController {
       locationId: query.locationId,
       status: query.status,
       search: query.search,
+      forSale: query.forSale,
       page: query.page ?? 1,
       limit: query.limit ?? 20,
     });

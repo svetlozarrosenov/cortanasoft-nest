@@ -51,6 +51,12 @@ export class QueryInventoryDto {
   @IsBoolean()
   hasStock?: boolean;
 
+  // Only stock that may be sold: leaves out company equipment
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  forSale?: boolean;
+
   @IsOptional()
   @Transform(({ value }) => value === 'true' || value === true)
   @IsBoolean()
@@ -102,6 +108,12 @@ export class QueryStockLevelsDto {
   @Transform(({ value }) => value === 'true' || value === true)
   @IsBoolean()
   hasStock?: boolean;
+
+  // Only stock that may be sold: leaves out company equipment
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  forSale?: boolean;
 
   // С locationId: наличността (totalQuantity, hasStock) е за този склад, но
   // locationBreakdown връща всички складове — каталогът в продажбата показва

@@ -34,6 +34,7 @@ export class InventoryService {
       limit = 20,
       sortBy = 'createdAt',
       sortOrder = 'desc',
+      forSale,
     } = query;
 
     // Calculate date for "expiring soon" (next 30 days)
@@ -43,6 +44,7 @@ export class InventoryService {
     const where: Prisma.InventoryBatchWhereInput = {
       companyId,
       ...(productId && { productId }),
+      ...(forSale && { internalUse: false }),
       ...(locationId && { locationId }),
       ...(storageZoneId && { storageZoneId }),
       ...(productType && { product: { type: productType as any } }),
@@ -457,6 +459,7 @@ export class InventoryService {
       belowMinStock,
       page = 1,
       limit = 20,
+      forSale,
     } = query;
     // Партиите/серийните се ограничават до склада в заявката, освен ако
     // се иска разбивка по всички складове (броят за склада се смята по-долу)
@@ -506,6 +509,7 @@ export class InventoryService {
         },
         inventoryBatches: {
           where: {
+            ...(forSale && { internalUse: false }),
             ...(scopeToLocation && { locationId: scopeToLocation }),
           },
           select: {
@@ -525,6 +529,7 @@ export class InventoryService {
         inventorySerials: {
           where: {
             status: 'IN_STOCK',
+            ...(forSale && { internalUse: false }),
             ...(scopeToLocation && { locationId: scopeToLocation }),
           },
           select: {
@@ -725,6 +730,7 @@ export class InventoryService {
       locationId?: string;
       status?: string;
       search?: string;
+      forSale?: boolean;
       page?: number;
       limit?: number;
     },
@@ -734,6 +740,7 @@ export class InventoryService {
       locationId,
       status,
       search,
+      forSale,
       page = 1,
       limit = 20,
     } = params;
@@ -743,6 +750,7 @@ export class InventoryService {
       ...(productId && { productId }),
       ...(locationId && { locationId }),
       ...(status && { status: status as any }),
+      ...(forSale && { internalUse: false }),
       ...(search && {
         OR: [
           { serialNumber: { contains: search, mode: 'insensitive' } },

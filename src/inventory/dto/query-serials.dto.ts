@@ -1,5 +1,13 @@
-import { IsOptional, IsString, IsInt, Min, Max, IsIn } from 'class-validator';
-import { Type } from 'class-transformer';
+import {
+  IsOptional,
+  IsString,
+  IsInt,
+  Min,
+  Max,
+  IsIn,
+  IsBoolean,
+} from 'class-validator';
+import { Type, Transform } from 'class-transformer';
 
 export class QuerySerialsDto {
   @IsOptional()
@@ -12,12 +20,26 @@ export class QuerySerialsDto {
 
   @IsOptional()
   @IsString()
-  @IsIn(['IN_STOCK', 'RESERVED', 'SOLD', 'RETURNED', 'SCRAPPED'])
+  @IsIn([
+    'IN_STOCK',
+    'RESERVED',
+    'SOLD',
+    'RETURNED',
+    'SCRAPPED',
+    'ON_SITE',
+    'ASSIGNED',
+  ])
   status?: string;
 
   @IsOptional()
   @IsString()
   search?: string;
+
+  // Only stock that may be sold: leaves out company equipment
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  forSale?: boolean;
 
   @IsOptional()
   @Type(() => Number)

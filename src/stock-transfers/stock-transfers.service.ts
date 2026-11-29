@@ -638,6 +638,8 @@ export class StockTransfersService {
             await tx.inventoryBatch.create({
               data: {
                 batchNumber,
+                // Company equipment stays equipment in the other warehouse
+                internalUse: sourceBatch?.internalUse ?? false,
                 quantity: receivedQty,
                 initialQty: receivedQty,
                 unitCost: sourceBatch

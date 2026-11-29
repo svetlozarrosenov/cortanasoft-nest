@@ -1062,6 +1062,7 @@ export class OrdersService {
           companyId,
           productId: { in: Array.from(productIds) },
           status: 'IN_STOCK',
+          internalUse: false,
           orderItems: { none: {} },
         },
         _count: { _all: true },
@@ -1079,6 +1080,7 @@ export class OrdersService {
           companyId,
           productId: { in: Array.from(productIds) },
           quantity: { gt: 0 },
+          internalUse: false,
         },
         _sum: { quantity: true },
       });
@@ -1945,6 +1947,7 @@ export class OrdersService {
             companyId,
             productId: item.productId,
             status: 'IN_STOCK',
+            internalUse: false,
             orderItems: {
               none: { order: { status: { notIn: CLOSED_STATUSES } } },
             },
@@ -1980,6 +1983,7 @@ export class OrdersService {
           companyId,
           productId: item.productId,
           quantity: { gt: 0 },
+          internalUse: false,
           ...(locId && { locationId: locId }),
         },
         orderBy: [
@@ -2066,6 +2070,7 @@ export class OrdersService {
               id: lineAlloc.inventorySerialId,
               companyId,
               productId: item.productId,
+              internalUse: false,
             },
           });
           if (!serial) {
@@ -2115,6 +2120,7 @@ export class OrdersService {
               id: b.inventoryBatchId,
               companyId,
               productId: item.productId,
+              internalUse: false,
             },
           });
           if (!batch) {
@@ -2241,6 +2247,7 @@ export class OrdersService {
           id: item.inventorySerialId,
           companyId,
           productId: item.productId,
+          internalUse: false,
         },
       });
 
@@ -2277,6 +2284,7 @@ export class OrdersService {
           id: item.inventoryBatchId,
           companyId,
           productId: item.productId,
+          internalUse: false,
         },
       });
 
@@ -2318,6 +2326,8 @@ export class OrdersService {
           companyId,
           productId: item.productId,
           quantity: { gt: 0 },
+          // Company equipment (assigned to an employee before) is never sold
+          internalUse: false,
           ...(deductLocationId && { locationId: deductLocationId }),
         },
         orderBy: [

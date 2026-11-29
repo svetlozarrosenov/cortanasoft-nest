@@ -565,6 +565,14 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         labelKey: 'modules.warehouse.siteIssues.title',
         actions: ['view', 'create', 'edit', 'delete'],
       },
+      {
+        // Assigned equipment: stock handed to an employee to use and give
+        // back. Opt-in per role, like site issues. create = hand over,
+        // edit = record a return, delete = cancel a document.
+        key: 'employeeIssues',
+        labelKey: 'modules.warehouse.employeeIssues.title',
+        actions: ['view', 'create', 'edit', 'delete'],
+      },
     ],
   },
   {
@@ -680,6 +688,12 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
       {
         key: 'myReviews',
         labelKey: 'modules.hr.myReviews',
+        actions: ['view'],
+      },
+      // "My equipment" (view only): what the company has handed to me
+      {
+        key: 'myEquipment',
+        labelKey: 'modules.hr.myEquipment',
         actions: ['view'],
       },
       // „Моите присъствия" (само view) — за работниците: Вход/Изход от

@@ -402,6 +402,8 @@ export class SiteIssuesService {
           productId: item.productId,
           locationId: issue.locationId,
           quantity: { gt: 0 },
+          // What goes to a site ends up sold; company equipment stays out
+          internalUse: false,
           ...(item.inventoryBatchId && { id: item.inventoryBatchId }),
         },
         orderBy: [
