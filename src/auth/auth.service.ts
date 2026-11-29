@@ -345,6 +345,10 @@ export class AuthService {
           id: uc.company.id,
           name: uc.company.name,
           eik: uc.company.eik,
+          // For the company switcher and the switch transition
+          logoUrl: uc.company.logoUrl ?? null,
+          // The platform's own company: shown with the product logo when it has none
+          isOwner: uc.company.role === 'OWNER',
           role: uc.role,
           isDefault: uc.isDefault,
         })),
