@@ -296,7 +296,6 @@ model Company {
   employeeSubmissions       EmployeeSubmission[]
   dossierCopyRequests       DossierCopyRequest[]
   employeeSignatureRequests EmployeeSignatureRequest[]
-  evrotrustIdentities       EvrotrustIdentity[]
 
   // Договори
   contractTemplates ContractTemplate[]
@@ -5240,9 +5239,6 @@ enum EmployeeRecordAuditAction {
   COPY_REQUEST // Заявка за препис (чл. 5)
   COPY_FULFILLED // Изпълнена заявка за препис
   SETTINGS_UPDATE // Промяна на вътрешните правила
-  EVROTRUST_TERMS // Прието съгласие с ОУ на Евротръст (изискване на интеграцията)
-  EVROTRUST_IDENTIFICATION // Успешна идентификация през Evrotrust Web SDK
-  EVROTRUST_OTP // Потвърден SMS код за подписване (OTP eSign)
 }
 
 // Одит журнал (чл. 12): кой, кога, какво — append-only, БЕЗ update/delete
@@ -5354,48 +5350,11 @@ model DossierCopyRequest {
   @@map("dossier_copy_requests")
 }
 
-// Статус на Евротръст идентичност
-enum EvrotrustIdentityStatus {
-  ACTIVE // Валиден RefID (до 1 година от идентификацията)
-  EXPIRED // Изтекъл — нужна е нова идентификация
-  INVALIDATED // Обявен за невалиден от Евротръст (напр. грешка 485/487)
-}
-
-// Електронна идентичност на служител при Евротръст (Web SDK, Поток 1).
-// RefID-то се издава след еднократна идентификация (лична карта + биометрия)
-// и позволява OTP eSign подписване в рамките на 1 година, само със SMS код.
-// Пазим минимума данни, нужни за заявка за подпис — БЕЗ снимки (GDPR).
-model EvrotrustIdentity {
-  id     String                  @id @default(cuid())
-  status EvrotrustIdentityStatus @default(ACTIVE)
-
-  referenceId  String   @unique // RefID от Evrotrust Web SDK
-  identifiedAt DateTime @default(now())
-  expiresAt    DateTime // identifiedAt + 1 година
-
-  // Данни от getdata, изисквани при заявка за подпис
-  documentNumber String? // Номер на лична карта
-  firstNameLatin String?
-  lastNameLatin  String?
-  phone          String?
-
-  userId String // служителят
-
-  companyId String
-  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  @@unique([companyId, userId])
-  @@index([companyId, status])
-  @@map("evrotrust_identities")
-}
-
-// Доставчик на подписването
+// Who carries out the signing. INTERNAL = in the app (simple electronic
+// signature). A remote qualified-signature provider gets its own value here
+// when one is connected.
 enum SignatureProvider {
   INTERNAL // Вътрешно (in-app) подписване — обикновен електронен подпис (SES)
-  EVROTRUST // Евротръст (отдалечен КЕП/УЕП + е-връчване) — заготовка
 }
 
 enum SignatureRequestStatus {
@@ -5403,13 +5362,12 @@ enum SignatureRequestStatus {
   SIGNED // Подписана
   DECLINED // Отказана от подписващия
   CANCELLED // Оттеглена от заявителя
-  FAILED // Грешка при доставчика (Евротръст)
+  FAILED // Грешка при доставчика на подписа
 }
 
 // Заявка за електронен подпис върху файл от досието (чл. 7).
 // INTERNAL: служителят потвърждава в приложението (SES — чл. 7, ал. 2,
-// когато е договорено). EVROTRUST: заготовка за отдалечен КЕП — статусът
-// се обновява от bridge service-а, когато интеграцията бъде активирана.
+// когато е договорено).
 model EmployeeSignatureRequest {
   id       String                 @id @default(cuid())
   level    EmployeeSignatureType // искано ниво: SES / AES / QES
@@ -5422,7 +5380,7 @@ model EmployeeSignatureRequest {
   signerUserId  String // кой трябва да подпише
   requestedById String? // кой е заявил
 
-  providerRef   String? // Evrotrust transaction ID (заготовка)
+  providerRef   String? // The provider's own reference for the request, if any
   declineReason String?
   signedAt      DateTime?
   declinedAt    DateTime?
@@ -6227,6 +6185,12 @@ model FiscalJob {
   receiptText        String? @db.Text
   errorCode          String?
   errorMessage       String? @db.Text
+
+  // Set when the register reversed this receipt with a storno receipt
+  stornoReceiptNumber   Int?
+  stornoReceiptDateTime String?
+  stornoReceiptText     String?   @db.Text
+  stornoAt              DateTime?
 
   // The sale created after a successful receipt. orderError is set when the
   // receipt was printed but the sale could not be recorded.

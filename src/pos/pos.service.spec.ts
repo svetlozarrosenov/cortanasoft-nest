@@ -3,6 +3,7 @@ import { PosService } from './pos.service';
 import { PosEventsService } from './pos-events.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
+import { PaymentsService } from '../payments/payments.service';
 
 const COMPANY = 'company-1';
 const DEVICE = 'dev-1';
@@ -31,6 +32,7 @@ describe('PosService', () => {
   let events: PosEventsService;
   let prisma: any;
   let orders: any;
+  let payments: any;
 
   beforeEach(async () => {
     prisma = {
@@ -72,12 +74,18 @@ describe('PosService', () => {
         .fn()
         .mockResolvedValue({ id: 'ord-1', orderNumber: 'ORD-1', total: 24 }),
       update: jest.fn().mockResolvedValue({}),
+      cancel: jest.fn().mockResolvedValue({}),
+    };
+    payments = { create: jest.fn().mockResolvedValue({}) };
+    prisma.order = {
+      findFirst: jest.fn().mockResolvedValue({ status: 'DELIVERED' }),
     };
     const module = await Test.createTestingModule({
       providers: [
         PosService,
         { provide: PrismaService, useValue: prisma },
         { provide: OrdersService, useValue: orders },
+        { provide: PaymentsService, useValue: payments },
         PosEventsService,
       ],
     }).compile();
@@ -546,6 +554,99 @@ describe('PosService', () => {
     });
   });
 
+  describe('recordDeviceStorno', () => {
+    const storno = {
+      saleId: 'sale-uuid-1',
+      receiptNumber: 81,
+      receiptText: ['СТОРНО', 'Боя'],
+    };
+    const job = {
+      id: 'job-9',
+      total: 12,
+      paymentMethod: 'CASH',
+      orderId: 'ord-9',
+      stornoReceiptNumber: null,
+      createdById: null,
+      device: { pairedById: 'admin-1' },
+    };
+
+    it('returns the money and cancels the sale, which puts the goods back', async () => {
+      prisma.fiscalJob.findFirst.mockResolvedValue(job);
+      prisma.fiscalJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.recordDeviceStorno(DEVICE, COMPANY, storno);
+
+      expect(prisma.fiscalJob.findFirst.mock.calls[0][0].where).toMatchObject({
+        deviceId: DEVICE,
+        companyId: COMPANY,
+        deviceSaleId: 'sale-uuid-1',
+      });
+      expect(prisma.fiscalJob.updateMany.mock.calls[0][0].data).toMatchObject({
+        stornoReceiptNumber: 81,
+        stornoReceiptText: 'СТОРНО\nБоя',
+      });
+      expect(payments.create).toHaveBeenCalledWith(
+        COMPANY,
+        'admin-1',
+        expect.objectContaining({
+          orderId: 'ord-9',
+          amount: -12,
+          method: 'CASH',
+          reference: 'Сторно бон № 81',
+        }),
+      );
+      expect(orders.cancel).toHaveBeenCalledWith(COMPANY, 'ord-9');
+    });
+
+    it('finds a sale that was sent from Cortana by its own id', async () => {
+      prisma.fiscalJob.findFirst.mockResolvedValue(job);
+      prisma.fiscalJob.updateMany.mockResolvedValue({ count: 1 });
+      await service.recordDeviceStorno(DEVICE, COMPANY, {
+        jobId: 'job-9',
+        receiptNumber: 81,
+      });
+      expect(prisma.fiscalJob.findFirst.mock.calls[0][0].where).toMatchObject({
+        id: 'job-9',
+      });
+    });
+
+    it('ignores a storno it has already recorded', async () => {
+      prisma.fiscalJob.findFirst.mockResolvedValue(job);
+      prisma.fiscalJob.updateMany.mockResolvedValue({ count: 0 });
+      await service.recordDeviceStorno(DEVICE, COMPANY, storno);
+      expect(payments.create).not.toHaveBeenCalled();
+      expect(orders.cancel).not.toHaveBeenCalled();
+    });
+
+    it('leaves a sale that is already cancelled alone', async () => {
+      prisma.fiscalJob.findFirst.mockResolvedValue(job);
+      prisma.fiscalJob.updateMany.mockResolvedValue({ count: 1 });
+      prisma.order.findFirst.mockResolvedValue({ status: 'CANCELLED' });
+      await service.recordDeviceStorno(DEVICE, COMPANY, storno);
+      expect(payments.create).not.toHaveBeenCalled();
+      expect(orders.cancel).not.toHaveBeenCalled();
+    });
+
+    it('keeps the storno when the sale cannot be reversed', async () => {
+      prisma.fiscalJob.findFirst.mockResolvedValue(job);
+      prisma.fiscalJob.updateMany.mockResolvedValue({ count: 1 });
+      orders.cancel.mockRejectedValue(new Error('no stock row'));
+      await expect(
+        service.recordDeviceStorno(DEVICE, COMPANY, storno),
+      ).resolves.toEqual({ ok: true });
+      expect(
+        prisma.fiscalJob.update.mock.calls[0][0].data.orderError,
+      ).toContain('no stock row');
+    });
+
+    it('refuses a storno of a sale it does not know', async () => {
+      prisma.fiscalJob.findFirst.mockResolvedValue(null);
+      await expect(
+        service.recordDeviceStorno(DEVICE, COMPANY, storno),
+      ).rejects.toThrow('Sale not found');
+    });
+  });
+
   describe('catalog', () => {
     it('gives prices without VAT and the VAT group of each product', async () => {
       prisma.product.findMany.mockResolvedValue([
@@ -620,6 +721,7 @@ describe('PosService', () => {
         deviceName: 'Till 1',
         deviceSerialNumber: 'DA075232',
         lines: ['  SHOP', '', 'TOTAL  1.00'],
+        storno: null,
         // No line with the receipt's number and date to build the code from
         qr: null,
       });

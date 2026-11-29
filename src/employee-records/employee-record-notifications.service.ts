@@ -37,8 +37,8 @@ type NotifyEntityType = keyof typeof NOTIFY_MODEL_MAP;
  * служителя (push + имейл с линк към „Моето досие"); потвърждаването на
  * получаване е действие НА СЛУЖИТЕЛЯ (или ръчно от HR — напр. при
  * връчване на хартия). Пълноценното електронно връчване с доказателствена
- * сила (е-препоръчана поща, чл. 4, ал. 4) ще мине през Евротръст QERDS —
- * виж EvrotrustService (заготовка).
+ * сила (е-препоръчана поща, чл. 4, ал. 4) needs a qualified delivery service;
+ * none is connected yet.
  */
 @Injectable()
 export class EmployeeRecordNotificationsService {

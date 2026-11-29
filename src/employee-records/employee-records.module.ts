@@ -31,9 +31,6 @@ import { EmployeeRecordsSettingsService } from './employee-records-settings.serv
 import { EmployeeSubmissionsService } from './employee-submissions.service';
 import { DossierCopyRequestsService } from './dossier-copy-requests.service';
 import { EmployeeSignatureRequestsService } from './employee-signature-requests.service';
-import { EvrotrustService } from './evrotrust.service';
-import { EvrotrustIdentitiesService } from './evrotrust-identities.service';
-import { EvrotrustWebhookController } from './evrotrust-webhook.controller';
 
 @Module({
   imports: [PrismaModule, UploadsModule, PushNotificationsModule],
@@ -51,7 +48,6 @@ import { EvrotrustWebhookController } from './evrotrust-webhook.controller';
     CompanyEmployeeRecordNotificationsController,
     CompanyEmployeeProfilesController,
     MyDossierController,
-    EvrotrustWebhookController,
   ],
   providers: [
     EmployeeRecordNumberingService,
@@ -71,8 +67,6 @@ import { EvrotrustWebhookController } from './evrotrust-webhook.controller';
     EmployeeSubmissionsService,
     DossierCopyRequestsService,
     EmployeeSignatureRequestsService,
-    EvrotrustService,
-    EvrotrustIdentitiesService,
     MyDossierService,
   ],
   exports: [

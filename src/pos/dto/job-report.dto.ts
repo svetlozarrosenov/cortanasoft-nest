@@ -89,6 +89,42 @@ export class DeviceSaleItemDto {
   vatRate: number;
 }
 
+// A receipt reversed on the register with a storno receipt, reported afterwards
+export class DeviceStornoDto {
+  // Which sale was reversed: the id the register gave a sale rung up on it,
+  // or Cortana's own id of a sale that was sent to the register
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  saleId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  jobId?: string;
+
+  // The storno receipt itself
+  @IsInt()
+  receiptNumber: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  receiptDateTime?: string;
+
+  // When it happened: a register that was offline reports it later
+  @IsOptional()
+  @IsISO8601()
+  stornoAt?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @IsString({ each: true })
+  @MaxLength(200, { each: true })
+  receiptText?: string[];
+}
+
 // A sale rung up and printed on the register itself, reported afterwards
 export class DeviceSaleDto {
   // Chosen by the register; makes a repeated report harmless

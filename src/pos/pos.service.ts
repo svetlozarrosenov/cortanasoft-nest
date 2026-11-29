@@ -9,9 +9,12 @@ import { Prisma } from '@prisma/client';
 import * as QRCode from 'qrcode';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
+import { PaymentsService } from '../payments/payments.service';
+import { CreatePaymentDto } from '../payments/dto/create-payment.dto';
 import {
   CreateSaleDto,
   DeviceSaleDto,
+  DeviceStornoDto,
   JobResultDto,
   QueryPosProductsDto,
   QueryPosSerialsDto,
@@ -131,6 +134,7 @@ export class PosService {
   constructor(
     private prisma: PrismaService,
     private orders: OrdersService,
+    private payments: PaymentsService,
     private events: PosEventsService,
   ) {}
 
@@ -435,6 +439,9 @@ export class PosService {
         fiscalMemoryNumber: true,
         receiptText: true,
         total: true,
+        stornoReceiptNumber: true,
+        stornoReceiptDateTime: true,
+        stornoReceiptText: true,
         device: { select: { name: true, serialNumber: true } },
       },
     });
@@ -447,6 +454,15 @@ export class PosService {
       deviceName: job.device.name,
       deviceSerialNumber: job.device.serialNumber,
       lines,
+      // The storno receipt that reversed this one, when there is one
+      storno:
+        job.stornoReceiptNumber != null
+          ? {
+              receiptNumber: job.stornoReceiptNumber,
+              receiptDateTime: job.stornoReceiptDateTime,
+              lines: job.stornoReceiptText?.split('\n') ?? [],
+            }
+          : null,
       qr: await this.receiptQr(
         lines,
         job.fiscalMemoryNumber,
@@ -651,6 +667,88 @@ export class PosService {
       throw error;
     }
     await this.recordOrder(job.id);
+    return { ok: true };
+  }
+
+  /**
+   * Records that the register reversed a receipt with a storno receipt. The
+   * paper exists already, so the sale follows it: the money is entered as
+   * returned and the sale is cancelled, which puts the goods back in stock.
+   */
+  async recordDeviceStorno(
+    deviceId: string,
+    companyId: string,
+    dto: DeviceStornoDto,
+  ) {
+    if (!dto.saleId === !dto.jobId) {
+      throw new BadRequestException('Give exactly one of saleId / jobId');
+    }
+    const job = await this.prisma.fiscalJob.findFirst({
+      where: {
+        deviceId,
+        companyId,
+        status: 'SUCCEEDED',
+        ...(dto.saleId ? { deviceSaleId: dto.saleId } : { id: dto.jobId }),
+      },
+      select: {
+        id: true,
+        total: true,
+        paymentMethod: true,
+        orderId: true,
+        stornoReceiptNumber: true,
+        device: { select: { pairedById: true } },
+        createdById: true,
+      },
+    });
+    if (!job) throw new NotFoundException('Sale not found');
+
+    // Only the first report of a storno changes anything
+    const now = new Date();
+    const stornoAt = dto.stornoAt ? new Date(dto.stornoAt) : now;
+    const recorded = await this.prisma.fiscalJob.updateMany({
+      where: { id: job.id, stornoReceiptNumber: null },
+      data: {
+        stornoReceiptNumber: dto.receiptNumber,
+        stornoReceiptDateTime: dto.receiptDateTime ?? null,
+        stornoReceiptText: dto.receiptText?.join('\n') ?? null,
+        stornoAt: stornoAt < now ? stornoAt : now,
+      },
+    });
+    if (recorded.count === 0 || !job.orderId) return { ok: true };
+
+    try {
+      const order = await this.prisma.order.findFirst({
+        where: { id: job.orderId, companyId },
+        select: { status: true },
+      });
+      if (order && order.status !== 'CANCELLED') {
+        await this.payments.create(
+          companyId,
+          job.createdById ?? job.device.pairedById,
+          {
+            orderId: job.orderId,
+            amount: -Number(job.total),
+            // The same values under two names: Prisma's enum and the DTO's
+            method: job.paymentMethod as CreatePaymentDto['method'],
+            reference: `Сторно бон № ${dto.receiptNumber}`,
+            paidAt: (stornoAt < now ? stornoAt : now).toISOString(),
+          },
+        );
+        await this.orders.cancel(companyId, job.orderId);
+      }
+    } catch (error) {
+      // The storno receipt cannot be undone: keep what went wrong with the
+      // sale for a person to settle.
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `Fiscal job ${job.id}: storno printed but the sale was not reversed: ${message}`,
+      );
+      await this.prisma.fiscalJob.update({
+        where: { id: job.id },
+        data: { orderError: `Сторно: ${message}` },
+      });
+    }
+    await this.publishSale(job.id);
     return { ok: true };
   }
 

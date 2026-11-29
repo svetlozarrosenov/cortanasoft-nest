@@ -239,7 +239,7 @@ export class CompanyEmployeeRecordsComplianceController {
     });
   }
 
-  /** Статус на доставчиците (за UI бадж „Евротръст — очаква активиране"). */
+  /** Which signing options are available (for the settings page). */
   @Get('providers')
   @RequireView('employeeRecords', 'dossiers')
   providers() {

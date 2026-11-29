@@ -14,7 +14,12 @@ import {
 import type { Response } from 'express';
 import { PosService } from './pos.service';
 import { BUSY_WINDOW_MS, PosEventsService } from './pos-events.service';
-import { DeviceSaleDto, JobProgressDto, JobResultDto } from './dto';
+import {
+  DeviceSaleDto,
+  DeviceStornoDto,
+  JobProgressDto,
+  JobResultDto,
+} from './dto';
 import { FiscalDeviceGuard } from '../fiscal-devices/fiscal-device.guard';
 import type { FiscalDeviceIdentity } from '../fiscal-devices/fiscal-devices.service';
 
@@ -45,6 +50,17 @@ export class FiscalAgentJobsController {
   @HttpCode(HttpStatus.OK)
   deviceSale(@Req() request: DeviceRequest, @Body() dto: DeviceSaleDto) {
     return this.pos.recordDeviceSale(
+      request.fiscalDevice.id,
+      request.fiscalDevice.companyId,
+      dto,
+    );
+  }
+
+  // A receipt the register reversed with a storno receipt
+  @Post('stornos')
+  @HttpCode(HttpStatus.OK)
+  deviceStorno(@Req() request: DeviceRequest, @Body() dto: DeviceStornoDto) {
+    return this.pos.recordDeviceStorno(
       request.fiscalDevice.id,
       request.fiscalDevice.companyId,
       dto,

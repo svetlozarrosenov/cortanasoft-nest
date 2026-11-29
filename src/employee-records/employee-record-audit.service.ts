@@ -27,7 +27,7 @@ export interface AuditQuery {
  * операция се записва с лице, е-адрес и момент. Журналът е APPEND-ONLY —
  * няма update/delete API и поредността на постъпване не се променя
  * (чл. 12, ал. 2). Времето е сървърно с точност до секунда; квалифициран
- * времеви печат (чл. 12, ал. 3) ще се добавя от Евротръст интеграцията.
+ * времеви печат (чл. 12, ал. 3) needs a qualified timestamp service; none is connected yet.
  */
 @Injectable()
 export class EmployeeRecordAuditService {
