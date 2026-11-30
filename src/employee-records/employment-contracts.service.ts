@@ -3,6 +3,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EmployeeRecordNumberingService } from './employee-record-numbering.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
 import {
+  EmployeeRecordRecipientsService,
+  RECIPIENT_SELECT,
+  withRecipientState,
+} from './employee-record-recipients.service';
+import {
   CreateEmploymentContractDto,
   UpdateEmploymentContractDto,
 } from './dto';
@@ -13,10 +18,12 @@ export class EmploymentContractsService {
     private prisma: PrismaService,
     private numbering: EmployeeRecordNumberingService,
     private audit: EmployeeRecordAuditService,
+    private recipients: EmployeeRecordRecipientsService,
   ) {}
 
   private readonly include = {
     files: { orderBy: { createdAt: 'desc' as const } },
+    recipients: { select: RECIPIENT_SELECT },
     annexes: { orderBy: { effectiveDate: 'desc' as const } },
     termination: true,
     _count: { select: { files: true, annexes: true } },
@@ -28,7 +35,10 @@ export class EmploymentContractsService {
       include: this.include,
       orderBy: { startDate: 'desc' },
     });
-    return { data, meta: { total: data.length } };
+    return {
+      data: data.map((d) => withRecipientState('employmentContract', d)),
+      meta: { total: data.length },
+    };
   }
 
   async findOne(companyId: string, id: string) {
@@ -39,7 +49,7 @@ export class EmploymentContractsService {
     if (!contract) {
       throw new NotFoundException('Трудовият договор не е намерен');
     }
-    return contract;
+    return withRecipientState('employmentContract', contract);
   }
 
   async create(
@@ -50,9 +60,10 @@ export class EmploymentContractsService {
     const contract = await this.prisma.$transaction(async (tx) => {
       const number =
         dto.number || (await this.numbering.next('contract', companyId, tx));
-      return tx.employmentContract.create({
+      const created = await tx.employmentContract.create({
         data: {
           number,
+          confirmation: dto.confirmation ?? 'SIGN',
           type: dto.type ?? 'INDEFINITE',
           status: dto.status ?? 'ACTIVE',
           position: dto.position ?? null,
@@ -68,8 +79,16 @@ export class EmploymentContractsService {
           createdById: userId,
           companyId,
         },
-        include: this.include,
       });
+      // A contract is between the company and one person
+      await this.recipients.add(
+        tx,
+        companyId,
+        'employmentContract',
+        created.id,
+        [dto.userId],
+      );
+      return created;
     });
 
     await this.audit.log(companyId, {
@@ -81,7 +100,7 @@ export class EmploymentContractsService {
       detail: `Трудов договор ${contract.number}`,
     });
 
-    return contract;
+    return this.findOne(companyId, contract.id);
   }
 
   async update(
@@ -127,7 +146,7 @@ export class EmploymentContractsService {
       detail: `Трудов договор ${existing.number}`,
     });
 
-    return updated;
+    return withRecipientState('employmentContract', updated);
   }
 
   async remove(companyId: string, id: string, actorId?: string) {

@@ -1,10 +1,21 @@
-import { IsEnum, IsOptional, IsString } from 'class-validator';
-import { EmployeeDocumentCategory } from '@prisma/client';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsEnum,
+  IsOptional,
+  IsString,
+} from 'class-validator';
+import {
+  EmployeeDocumentCategory,
+  EmployeeRecordConfirmation,
+} from '@prisma/client';
 
 export class CreateEmployeeDocumentDto {
-  // Служител (User в контекста на компанията)
-  @IsString()
-  userId: string;
+  // The people it is issued to: one, or many for a document meant for all
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsString({ each: true })
+  userIds: string[];
 
   @IsOptional()
   @IsEnum(EmployeeDocumentCategory)
@@ -20,4 +31,10 @@ export class CreateEmployeeDocumentDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  // What the recipients are expected to do: nothing, read it, or sign it.
+  // Left out, each kind of document has its own default.
+  @IsOptional()
+  @IsEnum(EmployeeRecordConfirmation)
+  confirmation?: EmployeeRecordConfirmation;
 }

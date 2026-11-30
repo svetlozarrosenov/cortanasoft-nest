@@ -92,3 +92,44 @@ describe('AdminService companies', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 });
+
+describe('AdminService deleteUser', () => {
+  let service: AdminService;
+  let prisma: {
+    user: { findUnique: jest.Mock; delete: jest.Mock };
+    employeeRecordRecipient: { count: jest.Mock };
+    employeeSubmission: { count: jest.Mock };
+  };
+
+  beforeEach(() => {
+    prisma = {
+      user: {
+        // Already removed from every company: the only state deletion allows
+        findUnique: jest
+          .fn()
+          .mockResolvedValue({ id: 'u1', userCompanies: [] }),
+        delete: jest.fn().mockResolvedValue({ id: 'u1' }),
+      },
+      employeeRecordRecipient: { count: jest.fn().mockResolvedValue(0) },
+      employeeSubmission: { count: jest.fn().mockResolvedValue(0) },
+    };
+    service = new AdminService(prisma as unknown as PrismaService);
+  });
+
+  it('deletes a user who has nothing in an employment dossier', async () => {
+    await service.deleteUser('u1');
+    expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 'u1' } });
+  });
+
+  it('refuses when a document was issued to the user', async () => {
+    prisma.employeeRecordRecipient.count.mockResolvedValue(1);
+    await expect(service.deleteUser('u1')).rejects.toThrow(ForbiddenException);
+    expect(prisma.user.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the user submitted a document to the dossier', async () => {
+    prisma.employeeSubmission.count.mockResolvedValue(2);
+    await expect(service.deleteUser('u1')).rejects.toThrow(ForbiddenException);
+    expect(prisma.user.delete).not.toHaveBeenCalled();
+  });
+});

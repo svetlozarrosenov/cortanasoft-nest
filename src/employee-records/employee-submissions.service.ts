@@ -1,7 +1,6 @@
 import {
   ForbiddenException,
   Injectable,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -10,21 +9,8 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { PushNotificationsService } from '../push-notifications/push-notifications.service';
-import { MailService } from '../mail/mail.service';
-import { checkPermission } from '../common/guards/permissions.guard';
-import { RolePermissions } from '../common/config/permissions.config';
 import { EmployeeRecordNumberingService } from './employee-record-numbering.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
-
-const CATEGORY_LABELS: Record<EmployeeSubmissionCategory, string> = {
-  APPLICATION: 'молба',
-  REQUEST: 'заявление',
-  DECLARATION: 'декларация',
-  NOTICE: 'уведомление',
-  REPORT: 'отчет',
-  OTHER: 'документ',
-};
 
 const SUBMISSION_INCLUDE = {
   files: { orderBy: { createdAt: 'desc' as const } },
@@ -32,18 +18,14 @@ const SUBMISSION_INCLUDE = {
 
 /**
  * Входящи електронни документи от служителите (чл. 9 от наредбата):
- * регистрират се с пореден входящ номер, а системата автоматично изпраща
- * на служителя потвърждение с номера, датата и часа (чл. 9, ал. 2–3).
+ * регистрират се с пореден входящ номер. The employee sees the number, the
+ * date and the time in "My dossier"; nothing is sent out.
  */
 @Injectable()
 export class EmployeeSubmissionsService {
-  private readonly logger = new Logger(EmployeeSubmissionsService.name);
-
   constructor(
     private prisma: PrismaService,
     private numbering: EmployeeRecordNumberingService,
-    private push: PushNotificationsService,
-    private mail: MailService,
     private audit: EmployeeRecordAuditService,
   ) {}
 
@@ -72,44 +54,6 @@ export class EmployeeSubmissionsService {
       });
     });
 
-    // Потвърждение до служителя с рег. номер, дата и час (чл. 9, ал. 2–3)
-    const registeredAt = submission.createdAt;
-    const stamp = registeredAt.toLocaleString('bg-BG', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-    let confirmationSentAt: Date | null = null;
-    try {
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-        select: { email: true, firstName: true },
-      });
-      if (user?.email) {
-        await this.mail.send({
-          to: user.email,
-          subject: `Потвърждение за получаване — ${submission.regNumber}`,
-          html: `<p>Здравейте${user.firstName ? `, ${user.firstName}` : ''},</p><p>Вашият документ „${submission.subject}" е регистриран с входящ номер <b>${submission.regNumber}</b> на ${stamp}.</p><p>(изпратено автоматично от CortanaSoft)</p>`,
-        });
-        confirmationSentAt = new Date();
-        await this.prisma.employeeSubmission.update({
-          where: { id: submission.id },
-          data: { confirmationSentAt },
-        });
-      }
-    } catch (err) {
-      this.logger.error('Failed to send submission confirmation', err as Error);
-    }
-
-    // Извести HR екипа (роля с право employeeRecords.submissions view)
-    this.notifyHr(companyId, userId, {
-      title: 'Нов входящ документ от служител',
-      body: `${submission.regNumber}: ${CATEGORY_LABELS[submission.category]} — ${submission.subject}`,
-    }).catch((err) => this.logger.error('Failed to notify HR', err));
-
     await this.audit.log(companyId, {
       action: 'SUBMISSION',
       actorId: userId,
@@ -119,7 +63,23 @@ export class EmployeeSubmissionsService {
       detail: `${submission.regNumber} — ${submission.subject}`,
     });
 
-    return { ...submission, confirmationSentAt };
+    return submission;
+  }
+
+  /**
+   * What still waits for HR: a submission until it is answered and a copy
+   * request until it is fulfilled or rejected.
+   */
+  async openCount(companyId: string) {
+    const [submissions, copies] = await Promise.all([
+      this.prisma.employeeSubmission.count({
+        where: { companyId, status: { not: 'ANSWERED' } },
+      }),
+      this.prisma.dossierCopyRequest.count({
+        where: { companyId, status: 'PENDING' },
+      }),
+    ]);
+    return submissions + copies;
   }
 
   async findAll(
@@ -209,19 +169,6 @@ export class EmployeeSubmissionsService {
       include: SUBMISSION_INCLUDE,
     });
 
-    if (dto.status === 'ANSWERED') {
-      this.push
-        .sendToUser(submission.userId, {
-          title: `Отговор по ${submission.regNumber}`,
-          body: dto.answer || submission.subject,
-          url: `/dashboard/${companyId}/employee-records/my`,
-          tag: `submission-${id}`,
-        })
-        .catch((err) =>
-          this.logger.error('Failed to push submission answer', err),
-        );
-    }
-
     await this.audit.log(companyId, {
       action: 'UPDATE',
       actorId: actor.id,
@@ -243,29 +190,5 @@ export class EmployeeSubmissionsService {
     });
     const map = new Map(users.map((u) => [u.id, u]));
     return rows.map((r) => ({ ...r, user: map.get(r.userId) ?? null }));
-  }
-
-  private async notifyHr(
-    companyId: string,
-    excludeUserId: string,
-    payload: { title: string; body: string },
-  ) {
-    const members = await this.prisma.userCompany.findMany({
-      where: { companyId },
-      include: { role: true },
-    });
-    const hrIds = members
-      .filter((m) => {
-        if (m.userId === excludeUserId) return false;
-        const perms = m.role?.permissions as unknown as RolePermissions;
-        return checkPermission(perms, 'employeeRecords', 'submissions', 'view');
-      })
-      .map((m) => m.userId);
-    if (!hrIds.length) return;
-    await this.push.sendToUsers(hrIds, {
-      ...payload,
-      url: `/dashboard/${companyId}/employee-records/submissions`,
-      tag: `submissions-${companyId}`,
-    });
   }
 }

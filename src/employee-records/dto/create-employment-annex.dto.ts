@@ -1,5 +1,6 @@
-import { IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { Type } from 'class-transformer';
+import { EmployeeRecordConfirmation } from '@prisma/client';
 
 export class CreateEmploymentAnnexDto {
   @IsString()
@@ -42,4 +43,10 @@ export class CreateEmploymentAnnexDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  // What the recipients are expected to do: nothing, read it, or sign it.
+  // Left out, each kind of document has its own default.
+  @IsOptional()
+  @IsEnum(EmployeeRecordConfirmation)
+  confirmation?: EmployeeRecordConfirmation;
 }

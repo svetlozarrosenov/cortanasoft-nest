@@ -21,10 +21,8 @@ import { EmployeeRecordsSettingsService } from './employee-records-settings.serv
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
 import { EmployeeSubmissionsService } from './employee-submissions.service';
 import { DossierCopyRequestsService } from './dossier-copy-requests.service';
-import { EmployeeSignatureRequestsService } from './employee-signature-requests.service';
 import {
   AnswerSubmissionDto,
-  CreateSignatureRequestDto,
   LogPrintDto,
   QueryAuditDto,
   RecordConsentDto,
@@ -34,12 +32,11 @@ import {
 import {
   DossierCopyRequestStatus,
   EmployeeSubmissionStatus,
-  SignatureRequestStatus,
 } from '@prisma/client';
 
 /**
  * HR страна на съответствието с наредбата: съгласия, вътрешни правила,
- * одит журнал, входящи документи, заявки за преписи и заявки за подпис.
+ * одит журнал, входящи документи и заявки за преписи.
  */
 @Controller('companies/:companyId/employee-records')
 @UseGuards(JwtAuthGuard, CompanyAccessGuard, PermissionsGuard)
@@ -50,7 +47,6 @@ export class CompanyEmployeeRecordsComplianceController {
     private readonly audit: EmployeeRecordAuditService,
     private readonly submissions: EmployeeSubmissionsService,
     private readonly copyRequests: DossierCopyRequestsService,
-    private readonly signatures: EmployeeSignatureRequestsService,
   ) {}
 
   // ===== Съгласия (чл. 4) =====
@@ -136,6 +132,13 @@ export class CompanyEmployeeRecordsComplianceController {
 
   // ===== Входящи документи (чл. 9) =====
 
+  /** How much waits in the inbox: unanswered submissions and open copy requests */
+  @Get('submissions-open-count')
+  @RequireView('employeeRecords', 'submissions')
+  async openCount(@Param('companyId') companyId: string) {
+    return { count: await this.submissions.openCount(companyId) };
+  }
+
   @Get('submissions')
   @RequireView('employeeRecords', 'submissions')
   allSubmissions(
@@ -199,50 +202,10 @@ export class CompanyEmployeeRecordsComplianceController {
     );
   }
 
-  // ===== Заявки за подпис (чл. 7) =====
-
-  @Get('signature-requests')
-  @RequireView('employeeRecords', 'dossiers')
-  allSignatureRequests(
-    @Param('companyId') companyId: string,
-    @Query('signerUserId') signerUserId?: string,
-    @Query('fileId') fileId?: string,
-    @Query('status') status?: SignatureRequestStatus,
-  ) {
-    return this.signatures.findAll(companyId, { signerUserId, fileId, status });
-  }
-
-  @Post('signature-requests')
-  @RequireEdit('employeeRecords', 'dossiers')
-  createSignatureRequest(
-    @Param('companyId') companyId: string,
-    @CurrentUser() user: any,
-    @Body() dto: CreateSignatureRequestDto,
-  ) {
-    return this.signatures.create(
-      companyId,
-      { id: user.id, email: user.email },
-      dto,
-    );
-  }
-
-  @Post('signature-requests/:id/cancel')
-  @RequireEdit('employeeRecords', 'dossiers')
-  cancelSignatureRequest(
-    @Param('companyId') companyId: string,
-    @Param('id') id: string,
-    @CurrentUser() user: any,
-  ) {
-    return this.signatures.cancel(companyId, id, {
-      id: user.id,
-      email: user.email,
-    });
-  }
-
   /** Which signing options are available (for the settings page). */
   @Get('providers')
   @RequireView('employeeRecords', 'dossiers')
   providers() {
-    return this.signatures.providerStatus();
+    return this.settings.providerStatus();
   }
 }

@@ -2,29 +2,45 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
 import {
-  CreateEmployeeDocumentDto,
-  UpdateEmployeeDocumentDto,
-} from './dto';
+  EmployeeRecordRecipientsService,
+  RECIPIENT_SELECT,
+  withRecipientState,
+} from './employee-record-recipients.service';
+import { CreateEmployeeDocumentDto, UpdateEmployeeDocumentDto } from './dto';
 
+/**
+ * Documents without a model of their own: a diploma or a medical certificate
+ * of one person, or one document meant for many (internal rules, a
+ * declaration everybody has to read). The people are its recipients.
+ */
 @Injectable()
 export class EmployeeDocumentsService {
   constructor(
     private prisma: PrismaService,
     private audit: EmployeeRecordAuditService,
+    private recipients: EmployeeRecordRecipientsService,
   ) {}
 
   private readonly include = {
     files: { orderBy: { createdAt: 'desc' as const } },
+    recipients: { select: RECIPIENT_SELECT },
     _count: { select: { files: true } },
   };
 
+  /** With `userId`: only the documents issued to that person */
   async findAll(companyId: string, userId?: string) {
     const data = await this.prisma.employeeDocument.findMany({
-      where: { companyId, ...(userId ? { userId } : {}) },
+      where: {
+        companyId,
+        ...(userId ? { recipients: { some: { userId } } } : {}),
+      },
       include: this.include,
       orderBy: { createdAt: 'desc' },
     });
-    return { data, meta: { total: data.length } };
+    return {
+      data: data.map((d) => withRecipientState('employeeDocument', d)),
+      meta: { total: data.length },
+    };
   }
 
   async findOne(companyId: string, id: string) {
@@ -35,7 +51,7 @@ export class EmployeeDocumentsService {
     if (!doc) {
       throw new NotFoundException('Документът не е намерен');
     }
-    return doc;
+    return withRecipientState('employeeDocument', doc);
   }
 
   async create(
@@ -43,29 +59,40 @@ export class EmployeeDocumentsService {
     userId: string,
     dto: CreateEmployeeDocumentDto,
   ) {
-    const doc = await this.prisma.employeeDocument.create({
-      data: {
-        category: dto.category ?? 'OTHER',
-        title: dto.title,
-        documentDate: dto.documentDate ? new Date(dto.documentDate) : null,
-        notes: dto.notes ?? null,
-        userId: dto.userId,
-        createdById: userId,
+    const { doc, userIds } = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.employeeDocument.create({
+        data: {
+          confirmation: dto.confirmation ?? 'NONE',
+          category: dto.category ?? 'OTHER',
+          title: dto.title,
+          documentDate: dto.documentDate ? new Date(dto.documentDate) : null,
+          notes: dto.notes ?? null,
+          createdById: userId,
+          companyId,
+        },
+      });
+      const added = await this.recipients.add(
+        tx,
         companyId,
-      },
-      include: this.include,
+        'employeeDocument',
+        created.id,
+        dto.userIds,
+      );
+      return { doc: created, userIds: added };
     });
 
-    await this.audit.log(companyId, {
-      action: 'CREATE',
-      actorId: userId,
-      targetUserId: dto.userId,
-      entityType: 'employeeDocument',
-      entityId: doc.id,
-      detail: doc.title,
-    });
+    for (const targetUserId of userIds) {
+      await this.audit.log(companyId, {
+        action: 'CREATE',
+        actorId: userId,
+        targetUserId,
+        entityType: 'employeeDocument',
+        entityId: doc.id,
+        detail: doc.title,
+      });
+    }
 
-    return doc;
+    return this.findOne(companyId, doc.id);
   }
 
   async update(
@@ -91,17 +118,14 @@ export class EmployeeDocumentsService {
       },
       include: this.include,
     });
-
     await this.audit.log(companyId, {
       action: 'UPDATE',
       actorId: actorId ?? null,
-      targetUserId: existing.userId,
       entityType: 'employeeDocument',
       entityId: id,
       detail: existing.title,
     });
-
-    return updated;
+    return withRecipientState('employeeDocument', updated);
   }
 
   async remove(companyId: string, id: string, actorId?: string) {
@@ -110,7 +134,6 @@ export class EmployeeDocumentsService {
     await this.audit.log(companyId, {
       action: 'DELETE',
       actorId: actorId ?? null,
-      targetUserId: existing.userId,
       entityType: 'employeeDocument',
       entityId: id,
       detail: existing.title,

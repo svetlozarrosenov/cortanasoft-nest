@@ -75,4 +75,12 @@ export class EmployeeRecordsSettingsService {
 
     return this.get(companyId);
   }
+
+  /**
+   * Whether documents can be sent for a remote (advanced or qualified)
+   * signature. No provider is connected: signing happens in the app.
+   */
+  providerStatus() {
+    return { remoteSigning: false };
+  }
 }

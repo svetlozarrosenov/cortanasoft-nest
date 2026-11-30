@@ -1,9 +1,21 @@
-import { IsEnum, IsOptional, IsString } from 'class-validator';
-import { EmploymentOrderType } from '@prisma/client';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsEnum,
+  IsOptional,
+  IsString,
+} from 'class-validator';
+import {
+  EmployeeRecordConfirmation,
+  EmploymentOrderType,
+} from '@prisma/client';
 
 export class CreateEmploymentOrderDto {
-  @IsString()
-  userId: string;
+  // The people it is issued to: one, or many for a document meant for all
+  @IsArray()
+  @ArrayNotEmpty()
+  @IsString({ each: true })
+  userIds: string[];
 
   @IsOptional()
   @IsString()
@@ -22,4 +34,10 @@ export class CreateEmploymentOrderDto {
   @IsOptional()
   @IsString()
   content?: string;
+
+  // What the recipients are expected to do: nothing, read it, or sign it.
+  // Left out, each kind of document has its own default.
+  @IsOptional()
+  @IsEnum(EmployeeRecordConfirmation)
+  confirmation?: EmployeeRecordConfirmation;
 }

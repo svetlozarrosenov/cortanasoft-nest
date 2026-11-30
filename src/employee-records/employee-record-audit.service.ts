@@ -99,8 +99,10 @@ export class EmployeeRecordAuditService {
     return {
       data: data.map((e) => ({
         ...e,
-        actor: e.actorId ? userMap.get(e.actorId) ?? null : null,
-        targetUser: e.targetUserId ? userMap.get(e.targetUserId) ?? null : null,
+        actor: e.actorId ? (userMap.get(e.actorId) ?? null) : null,
+        targetUser: e.targetUserId
+          ? (userMap.get(e.targetUserId) ?? null)
+          : null,
       })),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };

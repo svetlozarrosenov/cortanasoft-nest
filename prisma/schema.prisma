@@ -292,10 +292,11 @@ model Company {
   employeeDocumentFiles     EmployeeDocumentFile[]
   employeeConsents          EmployeeConsent[]
   employeeRecordsSettings   EmployeeRecordsSettings?
+  employeeRecordTemplates   EmployeeRecordTemplate[]
   employeeRecordAuditEvents EmployeeRecordAuditEvent[]
   employeeSubmissions       EmployeeSubmission[]
   dossierCopyRequests       DossierCopyRequest[]
-  employeeSignatureRequests EmployeeSignatureRequest[]
+  employeeRecordRecipients  EmployeeRecordRecipient[]
 
   // Договори
   contractTemplates ContractTemplate[]
@@ -4922,9 +4923,6 @@ model EmploymentContract {
   notes   String? @db.Text
 
   // Регулаторно (наредбата) — уведомяване и потвърждаване на получаване
-  notifiedEmployeeAt    DateTime?
-  deliveryConfirmedAt   DateTime?
-  deliveryConfirmedById String? // кой потвърди получаването (служителят или HR ръчно)
 
   // Служител (user в контекста на компанията) + автор
   userId      String
@@ -4933,8 +4931,9 @@ model EmploymentContract {
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
-  // Guard срещу повторни push нотификации за изтичащ срочен договор (cron)
-  expiryNotifiedAt DateTime?
+  // What the recipient is expected to do with it
+  confirmation EmployeeRecordConfirmation @default(SIGN)
+  recipients   EmployeeRecordRecipient[]
 
   annexes     EmploymentAnnex[]
   termination Termination?
@@ -4965,10 +4964,6 @@ model EmploymentAnnex {
 
   notes String? @db.Text
 
-  notifiedEmployeeAt    DateTime?
-  deliveryConfirmedAt   DateTime?
-  deliveryConfirmedById String? // кой потвърди получаването (служителят или HR ръчно)
-
   userId      String
   createdById String?
 
@@ -4977,6 +4972,10 @@ model EmploymentAnnex {
 
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  // What the recipients are expected to do with it
+  confirmation EmployeeRecordConfirmation @default(SIGN)
+  recipients   EmployeeRecordRecipient[]
 
   files EmployeeDocumentFile[]
 
@@ -4999,15 +4998,14 @@ model EmploymentOrder {
   subject String // Относно
   content String?             @db.Text // Съдържание/мотиви
 
-  notifiedEmployeeAt    DateTime?
-  deliveryConfirmedAt   DateTime?
-  deliveryConfirmedById String? // кой потвърди получаването (служителят или HR ръчно)
-
-  userId      String
   createdById String?
 
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  // What the recipients are expected to do with it
+  confirmation EmployeeRecordConfirmation @default(ACKNOWLEDGE)
+  recipients   EmployeeRecordRecipient[]
 
   files EmployeeDocumentFile[]
 
@@ -5016,7 +5014,6 @@ model EmploymentOrder {
 
   @@unique([companyId, number])
   @@index([companyId])
-  @@index([companyId, userId])
   @@map("employment_orders")
 }
 
@@ -5055,10 +5052,6 @@ model Termination {
 
   notes String? @db.Text
 
-  notifiedEmployeeAt    DateTime?
-  deliveryConfirmedAt   DateTime?
-  deliveryConfirmedById String? // кой потвърди получаването (служителят или HR ръчно)
-
   userId      String
   createdById String?
 
@@ -5068,6 +5061,10 @@ model Termination {
 
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  // What the recipients are expected to do with it
+  confirmation EmployeeRecordConfirmation @default(ACKNOWLEDGE)
+  recipients   EmployeeRecordRecipient[]
 
   files EmployeeDocumentFile[]
 
@@ -5088,15 +5085,14 @@ model EmployeeDocument {
 
   notes String? @db.Text
 
-  notifiedEmployeeAt    DateTime?
-  deliveryConfirmedAt   DateTime?
-  deliveryConfirmedById String? // кой потвърди получаването (служителят или HR ръчно)
-
-  userId      String
   createdById String?
 
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  // What the recipients are expected to do with it
+  confirmation EmployeeRecordConfirmation @default(NONE)
+  recipients   EmployeeRecordRecipient[]
 
   files EmployeeDocumentFile[]
 
@@ -5104,7 +5100,6 @@ model EmployeeDocument {
   updatedAt DateTime @updatedAt
 
   @@index([companyId])
-  @@index([companyId, userId])
   @@index([companyId, category])
   @@map("employee_documents")
 }
@@ -5150,8 +5145,6 @@ model EmployeeDocumentFile {
   employeeSubmissionId String?
   employeeSubmission   EmployeeSubmission? @relation(fields: [employeeSubmissionId], references: [id], onDelete: Cascade)
 
-  signatureRequests EmployeeSignatureRequest[]
-
   createdAt DateTime @default(now())
 
   @@index([companyId])
@@ -5194,6 +5187,36 @@ model EmployeeConsent {
 
   @@index([companyId, userId, createdAt])
   @@map("employee_consents")
+}
+
+// Which document a dossier template produces
+enum EmployeeRecordTemplateKind {
+  CONTRACT
+  ANNEX
+  TERMINATION
+  ORDER
+  DOCUMENT
+  SUBMISSION
+}
+
+// A text the company writes once and issues many times: rich text with
+// {{merge}} fields filled in from the form and the person's record. The PDF
+// made from it is stored as a file of the document.
+model EmployeeRecordTemplate {
+  id       String                     @id @default(cuid())
+  kind     EmployeeRecordTemplateKind
+  name     String
+  content  String                     @db.Text
+  isActive Boolean                    @default(true)
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([companyId, kind])
+  @@map("employee_record_templates")
 }
 
 // Вътрешни правила на компанията за е-досиетата (чл. 3 + чл. 6, ал. 2).
@@ -5350,50 +5373,66 @@ model DossierCopyRequest {
   @@map("dossier_copy_requests")
 }
 
-// Who carries out the signing. INTERNAL = in the app (simple electronic
-// signature). A remote qualified-signature provider gets its own value here
-// when one is connected.
-enum SignatureProvider {
-  INTERNAL // Вътрешно (in-app) подписване — обикновен електронен подпис (SES)
+// What the people a document is issued to are expected to do with it.
+enum EmployeeRecordConfirmation {
+  NONE // Nothing: the document is only kept in the dossier
+  ACKNOWLEDGE // Mark it as read ("I have read this")
+  SIGN // Sign it in the app
 }
 
-enum SignatureRequestStatus {
-  PENDING // Изпратена към подписващия
-  SIGNED // Подписана
-  DECLINED // Отказана от подписващия
-  CANCELLED // Оттеглена от заявителя
-  FAILED // Грешка при доставчика на подписа
-}
+// Who a document of the dossier is issued to, and what that person did with
+// it: one row per person per document, so one order or one briefing can go to
+// many people and still tell who has confirmed it. Exactly one parent link is
+// set. A signature is this row — who, when, and the fingerprint of the
+// document as it stood — not a mark on a file.
+model EmployeeRecordRecipient {
+  id       String  @id @default(cuid())
+  userId   String // the employee
+  // The person's name when the document was issued. The account may be
+  // deleted later; the dossier still has to say whose it was.
+  userName String?
 
-// Заявка за електронен подпис върху файл от досието (чл. 7).
-// INTERNAL: служителят потвърждава в приложението (SES — чл. 7, ал. 2,
-// когато е договорено).
-model EmployeeSignatureRequest {
-  id       String                 @id @default(cuid())
-  level    EmployeeSignatureType // искано ниво: SES / AES / QES
-  provider SignatureProvider      @default(INTERNAL)
-  status   SignatureRequestStatus @default(PENDING)
+  notifiedAt  DateTime? // told about it (push + email)
+  openedAt    DateTime? // first opened it in "My dossier"
+  confirmedAt DateTime? // read or signed
 
-  fileId String
-  file   EmployeeDocumentFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  // The employee, or the HR person who marked a hand-over on paper
+  confirmedById String?
+  // Fingerprint of the document as it stood at confirmation: an edit made
+  // afterwards shows as "confirmed an earlier version"
+  confirmedHash String?
+  signatureType EmployeeSignatureType @default(NONE)
 
-  signerUserId  String // кой трябва да подпише
-  requestedById String? // кой е заявил
-
-  providerRef   String? // The provider's own reference for the request, if any
-  declineReason String?
-  signedAt      DateTime?
   declinedAt    DateTime?
+  declineReason String?
 
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  employmentContractId String?
+  employmentContract   EmploymentContract? @relation(fields: [employmentContractId], references: [id], onDelete: Cascade)
 
-  @@index([companyId, signerUserId, status])
-  @@index([companyId, fileId])
-  @@map("employee_signature_requests")
+  employmentAnnexId String?
+  employmentAnnex   EmploymentAnnex? @relation(fields: [employmentAnnexId], references: [id], onDelete: Cascade)
+
+  employmentOrderId String?
+  employmentOrder   EmploymentOrder? @relation(fields: [employmentOrderId], references: [id], onDelete: Cascade)
+
+  terminationId String?
+  termination   Termination? @relation(fields: [terminationId], references: [id], onDelete: Cascade)
+
+  employeeDocumentId String?
+  employeeDocument   EmployeeDocument? @relation(fields: [employeeDocumentId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([employmentContractId, userId])
+  @@unique([employmentAnnexId, userId])
+  @@unique([employmentOrderId, userId])
+  @@unique([terminationId, userId])
+  @@unique([employeeDocumentId, userId])
+  @@index([companyId, userId])
+  @@map("employee_record_recipients")
 }
 
 // ============================================================

@@ -584,6 +584,19 @@ export class AdminService {
       );
     }
 
+    // An employment dossier has to be kept long after the person has left,
+    // and it points at this account: with the account gone, nobody could
+    // tell whose documents they are. Such a person is marked as left instead.
+    const [issued, submitted] = await Promise.all([
+      this.prisma.employeeRecordRecipient.count({ where: { userId: id } }),
+      this.prisma.employeeSubmission.count({ where: { userId: id } }),
+    ]);
+    if (issued + submitted > 0) {
+      throw new ForbiddenException(
+        'Потребителят има документи в трудово досие и не може да бъде изтрит. Маркирайте го като напуснал.',
+      );
+    }
+
     return this.prisma.user.delete({
       where: { id },
     });

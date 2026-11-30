@@ -5,6 +5,11 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
+import {
+  EmployeeRecordRecipientsService,
+  RECIPIENT_SELECT,
+  withRecipientState,
+} from './employee-record-recipients.service';
 import { CreateTerminationDto, UpdateTerminationDto } from './dto';
 
 @Injectable()
@@ -12,10 +17,12 @@ export class TerminationsService {
   constructor(
     private prisma: PrismaService,
     private audit: EmployeeRecordAuditService,
+    private recipients: EmployeeRecordRecipientsService,
   ) {}
 
   private readonly include = {
     files: { orderBy: { createdAt: 'desc' as const } },
+    recipients: { select: RECIPIENT_SELECT },
     contract: { select: { id: true, number: true } },
     _count: { select: { files: true } },
   };
@@ -26,7 +33,10 @@ export class TerminationsService {
       include: this.include,
       orderBy: { date: 'desc' },
     });
-    return { data, meta: { total: data.length } };
+    return {
+      data: data.map((d) => withRecipientState('termination', d)),
+      meta: { total: data.length },
+    };
   }
 
   async findOne(companyId: string, id: string) {
@@ -35,7 +45,7 @@ export class TerminationsService {
       include: this.include,
     });
     if (!term) throw new NotFoundException('Прекратяването не е намерено');
-    return term;
+    return withRecipientState('termination', term);
   }
 
   async create(companyId: string, userId: string, dto: CreateTerminationDto) {
@@ -44,7 +54,8 @@ export class TerminationsService {
         where: { id: dto.contractId, companyId },
         select: { id: true, termination: { select: { id: true } } },
       });
-      if (!contract) throw new NotFoundException('Трудовият договор не е намерен');
+      if (!contract)
+        throw new NotFoundException('Трудовият договор не е намерен');
       if (contract.termination) {
         throw new BadRequestException('Договорът вече е прекратен');
       }
@@ -53,6 +64,7 @@ export class TerminationsService {
     const term = await this.prisma.$transaction(async (tx) => {
       const created = await tx.termination.create({
         data: {
+          confirmation: dto.confirmation ?? 'ACKNOWLEDGE',
           basis: dto.basis,
           date: new Date(dto.date),
           noticeServedAt: dto.noticeServedAt
@@ -65,8 +77,10 @@ export class TerminationsService {
           contractId: dto.contractId ?? null,
           companyId,
         },
-        include: this.include,
       });
+      await this.recipients.add(tx, companyId, 'termination', created.id, [
+        dto.userId,
+      ]);
       // Прекратеният договор → статус TERMINATED
       if (dto.contractId) {
         await tx.employmentContract.update({
@@ -86,7 +100,7 @@ export class TerminationsService {
       detail: `Прекратяване (${term.basis})`,
     });
 
-    return term;
+    return this.findOne(companyId, term.id);
   }
 
   async update(
@@ -125,7 +139,7 @@ export class TerminationsService {
       detail: `Прекратяване (${existing.basis})`,
     });
 
-    return updated;
+    return withRecipientState('termination', updated);
   }
 
   async remove(companyId: string, id: string, actorId?: string) {

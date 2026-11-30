@@ -1,6 +1,5 @@
 import {
   Injectable,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -9,9 +8,6 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { PushNotificationsService } from '../push-notifications/push-notifications.service';
-import { checkPermission } from '../common/guards/permissions.guard';
-import { RolePermissions } from '../common/config/permissions.config';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
 
 const DUE_DAYS = 14; // чл. 5 от наредбата — 14-дневен срок
@@ -23,11 +19,8 @@ const DUE_DAYS = 14; // чл. 5 от наредбата — 14-дневен ср
  */
 @Injectable()
 export class DossierCopyRequestsService {
-  private readonly logger = new Logger(DossierCopyRequestsService.name);
-
   constructor(
     private prisma: PrismaService,
-    private push: PushNotificationsService,
     private audit: EmployeeRecordAuditService,
   ) {}
 
@@ -48,14 +41,6 @@ export class DossierCopyRequestsService {
         dueAt,
       },
     });
-
-    this.notifyHr(companyId, userId, {
-      title: 'Заявка за препис от трудово досие',
-      body:
-        dto.kind === 'PAPER'
-          ? 'Заявени са хартиени преписи (срок 14 дни)'
-          : 'Заявени са електронни документи (срок 14 дни)',
-    }).catch((err) => this.logger.error('Failed to notify HR', err));
 
     await this.audit.log(companyId, {
       action: 'COPY_REQUEST',
@@ -132,18 +117,6 @@ export class DossierCopyRequestsService {
       },
     });
 
-    this.push
-      .sendToUser(request.userId, {
-        title:
-          dto.status === 'FULFILLED'
-            ? 'Заявката ви за преписи е изпълнена'
-            : 'Заявката ви за преписи е отказана',
-        body: dto.responseNote || '',
-        url: `/dashboard/${companyId}/employee-records/my`,
-        tag: `copy-request-${id}`,
-      })
-      .catch((err) => this.logger.error('Failed to push copy resolve', err));
-
     await this.audit.log(companyId, {
       action: 'COPY_FULFILLED',
       actorId: actor.id,
@@ -155,29 +128,5 @@ export class DossierCopyRequestsService {
     });
 
     return updated;
-  }
-
-  private async notifyHr(
-    companyId: string,
-    excludeUserId: string,
-    payload: { title: string; body: string },
-  ) {
-    const members = await this.prisma.userCompany.findMany({
-      where: { companyId },
-      include: { role: true },
-    });
-    const hrIds = members
-      .filter((m) => {
-        if (m.userId === excludeUserId) return false;
-        const perms = m.role?.permissions as unknown as RolePermissions;
-        return checkPermission(perms, 'employeeRecords', 'submissions', 'view');
-      })
-      .map((m) => m.userId);
-    if (!hrIds.length) return;
-    await this.push.sendToUsers(hrIds, {
-      ...payload,
-      url: `/dashboard/${companyId}/employee-records/submissions`,
-      tag: `copy-requests-${companyId}`,
-    });
   }
 }

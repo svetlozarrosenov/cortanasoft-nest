@@ -20,15 +20,16 @@ import {
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { MyDossierService } from './my-dossier.service';
 import { EmployeeConsentsService } from './employee-consents.service';
-import { EmployeeRecordNotificationsService } from './employee-record-notifications.service';
+import { EmployeeRecordRecipientsService } from './employee-record-recipients.service';
 import { EmployeeSubmissionsService } from './employee-submissions.service';
 import { DossierCopyRequestsService } from './dossier-copy-requests.service';
-import { EmployeeSignatureRequestsService } from './employee-signature-requests.service';
 import { EmployeeDocumentFilesService } from './employee-document-files.service';
+import { EmployeeRecordTemplatesService } from './employee-record-templates.service';
+import { EmployeeProfileService } from './employee-profile.service';
 import {
   CreateCopyRequestDto,
   CreateEmployeeSubmissionDto,
-  DeclineSignatureRequestDto,
+  DeclineDocumentDto,
   RecordConsentDto,
 } from './dto';
 
@@ -44,11 +45,12 @@ export class MyDossierController {
   constructor(
     private readonly dossier: MyDossierService,
     private readonly consents: EmployeeConsentsService,
-    private readonly notifications: EmployeeRecordNotificationsService,
+    private readonly recipients: EmployeeRecordRecipientsService,
     private readonly submissions: EmployeeSubmissionsService,
     private readonly copyRequests: DossierCopyRequestsService,
-    private readonly signatures: EmployeeSignatureRequestsService,
     private readonly files: EmployeeDocumentFilesService,
+    private readonly templates: EmployeeRecordTemplatesService,
+    private readonly profiles: EmployeeProfileService,
   ) {}
 
   @Get()
@@ -81,7 +83,10 @@ export class MyDossierController {
 
   @Get('consent')
   @RequireView('employeeRecords', 'myDossier')
-  async consent(@Param('companyId') companyId: string, @CurrentUser() user: any) {
+  async consent(
+    @Param('companyId') companyId: string,
+    @CurrentUser() user: any,
+  ) {
     const [current, history] = await Promise.all([
       this.consents.current(companyId, user.id),
       this.consents.history(companyId, user.id),
@@ -103,22 +108,50 @@ export class MyDossierController {
     });
   }
 
-  // ===== Потвърждаване на получаване (връчване) =====
+  // ===== The employee's answer to a document issued to them =====
 
-  @Post('confirm/:entityType/:id')
+  /** Opened it: recorded the first time only */
+  @Post('open/:entityType/:id')
   @RequireView('employeeRecords', 'myDossier')
-  confirmDelivery(
+  open(
     @Param('companyId') companyId: string,
     @Param('entityType') entityType: string,
     @Param('id') id: string,
     @CurrentUser() user: any,
   ) {
-    return this.notifications.confirmDelivery(
+    return this.recipients.open(companyId, entityType, id, user.id);
+  }
+
+  /** "I have read this", or a signature when the document asks for one */
+  @Post('confirm/:entityType/:id')
+  @RequireView('employeeRecords', 'myDossier')
+  confirm(
+    @Param('companyId') companyId: string,
+    @Param('entityType') entityType: string,
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.recipients.confirm(companyId, entityType, id, {
+      id: user.id,
+      email: user.email,
+    });
+  }
+
+  @Post('decline/:entityType/:id')
+  @RequireView('employeeRecords', 'myDossier')
+  decline(
+    @Param('companyId') companyId: string,
+    @Param('entityType') entityType: string,
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Body() dto: DeclineDocumentDto,
+  ) {
+    return this.recipients.decline(
       companyId,
       entityType,
       id,
       { id: user.id, email: user.email },
-      { employeeOnly: true },
+      dto.reason,
     );
   }
 
@@ -126,8 +159,31 @@ export class MyDossierController {
 
   @Get('submissions')
   @RequireView('employeeRecords', 'myDossier')
-  mySubmissions(@Param('companyId') companyId: string, @CurrentUser() user: any) {
+  mySubmissions(
+    @Param('companyId') companyId: string,
+    @CurrentUser() user: any,
+  ) {
     return this.submissions.findMine(companyId, user.id);
+  }
+
+  /**
+   * The ready-made forms an employee can submit, with their own personal
+   * data to fill them in.
+   */
+  @Get('submission-templates')
+  @RequireView('employeeRecords', 'myDossier')
+  async submissionTemplates(
+    @Param('companyId') companyId: string,
+    @CurrentUser() user: any,
+  ) {
+    const [templates, profile] = await Promise.all([
+      this.templates.findAll(companyId, {
+        kind: 'SUBMISSION',
+        activeOnly: true,
+      }),
+      this.profiles.get(companyId, user.id).catch(() => null),
+    ]);
+    return { templates, profile };
   }
 
   @Post('submissions')
@@ -164,7 +220,10 @@ export class MyDossierController {
 
   @Get('copy-requests')
   @RequireView('employeeRecords', 'myDossier')
-  myCopyRequests(@Param('companyId') companyId: string, @CurrentUser() user: any) {
+  myCopyRequests(
+    @Param('companyId') companyId: string,
+    @CurrentUser() user: any,
+  ) {
     return this.copyRequests.findMine(companyId, user.id);
   }
 
@@ -176,45 +235,5 @@ export class MyDossierController {
     @Body() dto: CreateCopyRequestDto,
   ) {
     return this.copyRequests.create(companyId, user.id, dto);
-  }
-
-  // ===== Подписване (чл. 7) =====
-
-  @Get('signature-requests')
-  @RequireView('employeeRecords', 'myDossier')
-  mySignatureRequests(
-    @Param('companyId') companyId: string,
-    @CurrentUser() user: any,
-  ) {
-    return this.signatures.findForSigner(companyId, user.id);
-  }
-
-  @Post('signature-requests/:id/sign')
-  @RequireView('employeeRecords', 'myDossier')
-  sign(
-    @Param('companyId') companyId: string,
-    @Param('id') id: string,
-    @CurrentUser() user: any,
-  ) {
-    return this.signatures.sign(companyId, id, {
-      id: user.id,
-      email: user.email,
-    });
-  }
-
-  @Post('signature-requests/:id/decline')
-  @RequireView('employeeRecords', 'myDossier')
-  decline(
-    @Param('companyId') companyId: string,
-    @Param('id') id: string,
-    @CurrentUser() user: any,
-    @Body() dto: DeclineSignatureRequestDto,
-  ) {
-    return this.signatures.decline(
-      companyId,
-      id,
-      { id: user.id, email: user.email },
-      dto.reason,
-    );
   }
 }

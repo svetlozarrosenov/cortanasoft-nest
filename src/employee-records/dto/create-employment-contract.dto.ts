@@ -7,7 +7,11 @@ import {
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { EmploymentContractType, EmploymentContractStatus } from '@prisma/client';
+import {
+  EmployeeRecordConfirmation,
+  EmploymentContractStatus,
+  EmploymentContractType,
+} from '@prisma/client';
 
 export class CreateEmploymentContractDto {
   // Служител (User в контекста на компанията)
@@ -67,4 +71,10 @@ export class CreateEmploymentContractDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  // What the recipients are expected to do: nothing, read it, or sign it.
+  // Left out, each kind of document has its own default.
+  @IsOptional()
+  @IsEnum(EmployeeRecordConfirmation)
+  confirmation?: EmployeeRecordConfirmation;
 }

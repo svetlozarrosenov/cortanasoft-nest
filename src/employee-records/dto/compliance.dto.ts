@@ -88,21 +88,8 @@ export class ResolveCopyRequestDto {
   responseNote?: string;
 }
 
-export class CreateSignatureRequestDto {
-  @IsString()
-  @IsNotEmpty()
-  fileId: string;
-
-  @IsString()
-  @IsNotEmpty()
-  signerUserId: string;
-
-  @IsOptional()
-  @IsEnum(EmployeeSignatureType)
-  level?: EmployeeSignatureType;
-}
-
-export class DeclineSignatureRequestDto {
+// The employee refuses to confirm a document
+export class DeclineDocumentDto {
   @IsOptional()
   @IsString()
   reason?: string;
@@ -159,4 +146,43 @@ export class LogPrintDto {
   @IsOptional()
   @IsString()
   detail?: string;
+}
+
+// The list of all issued documents
+export class QueryDocumentsDto {
+  @IsOptional()
+  @IsString()
+  kind?: string;
+
+  @IsOptional()
+  @IsString()
+  userId?: string;
+
+  @IsOptional()
+  @IsIn(['PENDING', 'DONE', 'DECLINED'])
+  state?: 'PENDING' | 'DONE' | 'DECLINED';
+
+  @IsOptional()
+  @IsISO8601()
+  from?: string;
+
+  @IsOptional()
+  @IsISO8601()
+  to?: string;
+
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  limit?: number;
 }

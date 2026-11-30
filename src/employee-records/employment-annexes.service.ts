@@ -2,6 +2,11 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmployeeRecordNumberingService } from './employee-record-numbering.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
+import {
+  EmployeeRecordRecipientsService,
+  RECIPIENT_SELECT,
+  withRecipientState,
+} from './employee-record-recipients.service';
 import { CreateEmploymentAnnexDto, UpdateEmploymentAnnexDto } from './dto';
 
 @Injectable()
@@ -10,15 +15,20 @@ export class EmploymentAnnexesService {
     private prisma: PrismaService,
     private numbering: EmployeeRecordNumberingService,
     private audit: EmployeeRecordAuditService,
+    private recipients: EmployeeRecordRecipientsService,
   ) {}
 
   private readonly include = {
     files: { orderBy: { createdAt: 'desc' as const } },
+    recipients: { select: RECIPIENT_SELECT },
     contract: { select: { id: true, number: true } },
     _count: { select: { files: true } },
   };
 
-  async findAll(companyId: string, opts: { contractId?: string; userId?: string }) {
+  async findAll(
+    companyId: string,
+    opts: { contractId?: string; userId?: string },
+  ) {
     const data = await this.prisma.employmentAnnex.findMany({
       where: {
         companyId,
@@ -28,7 +38,10 @@ export class EmploymentAnnexesService {
       include: this.include,
       orderBy: { effectiveDate: 'desc' },
     });
-    return { data, meta: { total: data.length } };
+    return {
+      data: data.map((d) => withRecipientState('employmentAnnex', d)),
+      meta: { total: data.length },
+    };
   }
 
   async findOne(companyId: string, id: string) {
@@ -36,17 +49,25 @@ export class EmploymentAnnexesService {
       where: { id, companyId },
       include: this.include,
     });
-    if (!annex) throw new NotFoundException('Допълнителното споразумение не е намерено');
-    return annex;
+    if (!annex)
+      throw new NotFoundException('Допълнителното споразумение не е намерено');
+    return withRecipientState('employmentAnnex', annex);
   }
 
-  async create(companyId: string, userId: string, dto: CreateEmploymentAnnexDto) {
+  async create(
+    companyId: string,
+    userId: string,
+    dto: CreateEmploymentAnnexDto,
+  ) {
     // Договорът трябва да съществува в тази компания
     const contract = await this.prisma.employmentContract.findFirst({
       where: { id: dto.contractId, companyId },
-      select: { id: true },
+      select: { id: true, userId: true },
     });
-    if (!contract) throw new NotFoundException('Трудовият договор не е намерен');
+    if (!contract)
+      throw new NotFoundException('Трудовият договор не е намерен');
+    // The annex is with the person the contract is with, whatever was sent
+    const employeeId = contract.userId;
 
     const annex = await this.prisma.$transaction(async (tx) => {
       const number =
@@ -54,6 +75,7 @@ export class EmploymentAnnexesService {
       const created = await tx.employmentAnnex.create({
         data: {
           number,
+          confirmation: dto.confirmation ?? 'SIGN',
           effectiveDate: new Date(dto.effectiveDate),
           reason: dto.reason ?? null,
           newSalary: dto.newSalary ?? null,
@@ -61,13 +83,15 @@ export class EmploymentAnnexesService {
           newWorkingHours: dto.newWorkingHours ?? null,
           newEndDate: dto.newEndDate ? new Date(dto.newEndDate) : null,
           notes: dto.notes ?? null,
-          userId: dto.userId,
+          userId: employeeId,
           createdById: userId,
           contractId: dto.contractId,
           companyId,
         },
-        include: this.include,
       });
+      await this.recipients.add(tx, companyId, 'employmentAnnex', created.id, [
+        employeeId,
+      ]);
       // Договорът е изменен → статус AMENDED (ако още е действащ)
       await tx.employmentContract.updateMany({
         where: { id: dto.contractId, status: 'ACTIVE' },
@@ -79,13 +103,13 @@ export class EmploymentAnnexesService {
     await this.audit.log(companyId, {
       action: 'CREATE',
       actorId: userId,
-      targetUserId: dto.userId,
+      targetUserId: employeeId,
       entityType: 'employmentAnnex',
       entityId: annex.id,
       detail: `Допълнително споразумение ${annex.number}`,
     });
 
-    return annex;
+    return this.findOne(companyId, annex.id);
   }
 
   async update(
@@ -104,7 +128,9 @@ export class EmploymentAnnexesService {
           : {}),
         ...(dto.reason !== undefined ? { reason: dto.reason } : {}),
         ...(dto.newSalary !== undefined ? { newSalary: dto.newSalary } : {}),
-        ...(dto.newPosition !== undefined ? { newPosition: dto.newPosition } : {}),
+        ...(dto.newPosition !== undefined
+          ? { newPosition: dto.newPosition }
+          : {}),
         ...(dto.newWorkingHours !== undefined
           ? { newWorkingHours: dto.newWorkingHours }
           : {}),
@@ -125,7 +151,7 @@ export class EmploymentAnnexesService {
       detail: `Допълнително споразумение ${existing.number}`,
     });
 
-    return updated;
+    return withRecipientState('employmentAnnex', updated);
   }
 
   async remove(companyId: string, id: string, actorId?: string) {
