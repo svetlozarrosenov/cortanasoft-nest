@@ -10,7 +10,7 @@ import {
   RECIPIENT_SELECT,
   withRecipientState,
 } from './employee-record-recipients.service';
-import { CreateTerminationDto, UpdateTerminationDto } from './dto';
+import { CreateTerminationDto } from './dto';
 
 @Injectable()
 export class TerminationsService {
@@ -103,47 +103,14 @@ export class TerminationsService {
     return this.findOne(companyId, term.id);
   }
 
-  async update(
-    companyId: string,
-    id: string,
-    dto: UpdateTerminationDto,
-    actorId?: string,
-  ) {
-    const existing = await this.findOne(companyId, id);
-    const updated = await this.prisma.termination.update({
-      where: { id },
-      data: {
-        ...(dto.basis !== undefined ? { basis: dto.basis } : {}),
-        ...(dto.date !== undefined ? { date: new Date(dto.date) } : {}),
-        ...(dto.noticeServedAt !== undefined
-          ? {
-              noticeServedAt: dto.noticeServedAt
-                ? new Date(dto.noticeServedAt)
-                : null,
-            }
-          : {}),
-        ...(dto.compensation !== undefined
-          ? { compensation: dto.compensation }
-          : {}),
-        ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
-      },
-      include: this.include,
-    });
-
-    await this.audit.log(companyId, {
-      action: 'UPDATE',
-      actorId: actorId ?? null,
-      targetUserId: existing.userId,
-      entityType: 'termination',
-      entityId: id,
-      detail: `Прекратяване (${existing.basis})`,
-    });
-
-    return withRecipientState('termination', updated);
-  }
-
   async remove(companyId: string, id: string, actorId?: string) {
     const term = await this.findOne(companyId, id);
+    await this.recipients.assertUnconfirmed(
+      companyId,
+      'termination',
+      id,
+      'Документът е потвърден от служител и не може да бъде изтрит',
+    );
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.termination.delete({ where: { id } });
       // Връщаме договора към AMENDED (вече не е прекратен)

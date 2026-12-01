@@ -1,4 +1,5 @@
 import {
+  EmployeeRecordRecipientsService,
   documentHash,
   withRecipientState,
 } from './employee-record-recipients.service';
@@ -77,39 +78,88 @@ describe('documentHash', () => {
 });
 
 describe('withRecipientState', () => {
-  const hash = documentHash('employmentOrder', order);
+  it('adds the fingerprint and leaves the recipients as they are', () => {
+    const recipients = [recipient({ confirmedAt: new Date() })];
+    const doc = withRecipientState('employmentOrder', { ...order, recipients });
+    expect(doc.contentHash).toBe(documentHash('employmentOrder', order));
+    expect(doc.recipients).toEqual(recipients);
+  });
+});
 
-  it('a confirmation of the current text is not outdated', () => {
-    const doc = withRecipientState('employmentOrder', {
-      ...order,
-      recipients: [recipient({ confirmedAt: new Date(), confirmedHash: hash })],
-    });
-    expect(doc.contentHash).toBe(hash);
-    expect(doc.recipients[0].outdated).toBe(false);
+describe('EmployeeRecordRecipientsService', () => {
+  const build = (doc: Record<string, unknown> | null, confirmed = 0) => {
+    const prisma = {
+      employmentOrder: { findFirst: jest.fn().mockResolvedValue(doc) },
+      employeeRecordRecipient: {
+        count: jest.fn().mockResolvedValue(confirmed),
+        update: jest.fn().mockResolvedValue({}),
+      },
+    };
+    const audit = { log: jest.fn() };
+    const service = new EmployeeRecordRecipientsService(
+      prisma as never,
+      audit as never,
+    );
+    return { service, prisma };
+  };
+
+  it('a document nobody has confirmed may be deleted', async () => {
+    const { service } = build(null, 0);
+    await expect(
+      service.assertUnconfirmed('c1', 'employmentOrder', 'o1', 'no'),
+    ).resolves.toBeUndefined();
   });
 
-  it('a confirmation of an earlier text is outdated', () => {
-    const doc = withRecipientState('employmentOrder', {
-      ...order,
-      content: 'Edited after it was confirmed.',
-      recipients: [recipient({ confirmedAt: new Date(), confirmedHash: hash })],
-    });
-    expect(doc.recipients[0].outdated).toBe(true);
+  it('a confirmed document is refused with the given message', async () => {
+    const { service } = build(null, 1);
+    await expect(
+      service.assertUnconfirmed('c1', 'employmentOrder', 'o1', 'no'),
+    ).rejects.toThrow('no');
   });
 
-  it('someone who has not confirmed is never outdated', () => {
-    const doc = withRecipientState('employmentOrder', {
+  it('a contract also answers for the confirmations of its annexes', async () => {
+    const { service, prisma } = build(null, 0);
+    await service.assertUnconfirmed('c1', 'employmentContract', 'k1', 'no');
+    expect(prisma.employeeRecordRecipient.count).toHaveBeenCalledWith({
+      where: {
+        companyId: 'c1',
+        confirmedAt: { not: null },
+        OR: [
+          { employmentContractId: 'k1' },
+          { employmentAnnex: { contractId: 'k1' } },
+        ],
+      },
+    });
+  });
+
+  it('a document is confirmed once', async () => {
+    const { service, prisma } = build({
       ...order,
+      id: 'o1',
+      confirmation: 'ACKNOWLEDGE',
+      recipients: [recipient({ confirmedAt: new Date() })],
+    });
+    await expect(
+      service.confirm('c1', 'employmentOrder', 'o1', { id: 'u1' }),
+    ).rejects.toThrow('Документът вече е потвърден');
+    expect(prisma.employeeRecordRecipient.update).not.toHaveBeenCalled();
+  });
+
+  it('signing records the fingerprint of what was signed', async () => {
+    const { service, prisma } = build({
+      ...order,
+      id: 'o1',
+      confirmation: 'SIGN',
       recipients: [recipient()],
     });
-    expect(doc.recipients[0].outdated).toBe(false);
-  });
-
-  it('a confirmation carried over from before fingerprints is not outdated', () => {
-    const doc = withRecipientState('employmentOrder', {
-      ...order,
-      recipients: [recipient({ confirmedAt: new Date(), confirmedHash: null })],
-    });
-    expect(doc.recipients[0].outdated).toBe(false);
+    await service.confirm('c1', 'employmentOrder', 'o1', { id: 'u1' });
+    expect(prisma.employeeRecordRecipient.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          confirmedHash: documentHash('employmentOrder', order),
+          signatureType: 'SES',
+        }),
+      }),
+    );
   });
 });

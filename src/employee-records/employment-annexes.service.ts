@@ -7,7 +7,7 @@ import {
   RECIPIENT_SELECT,
   withRecipientState,
 } from './employee-record-recipients.service';
-import { CreateEmploymentAnnexDto, UpdateEmploymentAnnexDto } from './dto';
+import { CreateEmploymentAnnexDto } from './dto';
 
 @Injectable()
 export class EmploymentAnnexesService {
@@ -112,50 +112,14 @@ export class EmploymentAnnexesService {
     return this.findOne(companyId, annex.id);
   }
 
-  async update(
-    companyId: string,
-    id: string,
-    dto: UpdateEmploymentAnnexDto,
-    actorId?: string,
-  ) {
-    const existing = await this.findOne(companyId, id);
-    const updated = await this.prisma.employmentAnnex.update({
-      where: { id },
-      data: {
-        ...(dto.number !== undefined ? { number: dto.number } : {}),
-        ...(dto.effectiveDate !== undefined
-          ? { effectiveDate: new Date(dto.effectiveDate) }
-          : {}),
-        ...(dto.reason !== undefined ? { reason: dto.reason } : {}),
-        ...(dto.newSalary !== undefined ? { newSalary: dto.newSalary } : {}),
-        ...(dto.newPosition !== undefined
-          ? { newPosition: dto.newPosition }
-          : {}),
-        ...(dto.newWorkingHours !== undefined
-          ? { newWorkingHours: dto.newWorkingHours }
-          : {}),
-        ...(dto.newEndDate !== undefined
-          ? { newEndDate: dto.newEndDate ? new Date(dto.newEndDate) : null }
-          : {}),
-        ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
-      },
-      include: this.include,
-    });
-
-    await this.audit.log(companyId, {
-      action: 'UPDATE',
-      actorId: actorId ?? null,
-      targetUserId: existing.userId,
-      entityType: 'employmentAnnex',
-      entityId: id,
-      detail: `Допълнително споразумение ${existing.number}`,
-    });
-
-    return withRecipientState('employmentAnnex', updated);
-  }
-
   async remove(companyId: string, id: string, actorId?: string) {
     const existing = await this.findOne(companyId, id);
+    await this.recipients.assertUnconfirmed(
+      companyId,
+      'employmentAnnex',
+      id,
+      'Документът е потвърден от служител и не може да бъде изтрит',
+    );
     await this.prisma.employmentAnnex.delete({ where: { id } });
     await this.audit.log(companyId, {
       action: 'DELETE',

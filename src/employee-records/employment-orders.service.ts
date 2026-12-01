@@ -1,13 +1,16 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { EmployeeRecordNumberingService } from './employee-record-numbering.service';
+import {
+  EmployeeRecordNumberingService,
+  withNumber,
+} from './employee-record-numbering.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
 import {
   EmployeeRecordRecipientsService,
   RECIPIENT_SELECT,
   withRecipientState,
 } from './employee-record-recipients.service';
-import { CreateEmploymentOrderDto, UpdateEmploymentOrderDto } from './dto';
+import { CreateEmploymentOrderDto } from './dto';
 
 /**
  * Orders. One order has one number and one text, whoever it is issued to:
@@ -69,7 +72,7 @@ export class EmploymentOrdersService {
           type: dto.type ?? 'OTHER',
           date: new Date(dto.date),
           subject: dto.subject,
-          content: dto.content ?? null,
+          content: withNumber(dto.content, 'order.number', number),
           createdById: userId,
           companyId,
         },
@@ -99,36 +102,14 @@ export class EmploymentOrdersService {
     return this.findOne(companyId, order.id);
   }
 
-  async update(
-    companyId: string,
-    id: string,
-    dto: UpdateEmploymentOrderDto,
-    actorId?: string,
-  ) {
-    const existing = await this.findOne(companyId, id);
-    const updated = await this.prisma.employmentOrder.update({
-      where: { id },
-      data: {
-        ...(dto.number !== undefined ? { number: dto.number } : {}),
-        ...(dto.type !== undefined ? { type: dto.type } : {}),
-        ...(dto.date !== undefined ? { date: new Date(dto.date) } : {}),
-        ...(dto.subject !== undefined ? { subject: dto.subject } : {}),
-        ...(dto.content !== undefined ? { content: dto.content } : {}),
-      },
-      include: this.include,
-    });
-    await this.audit.log(companyId, {
-      action: 'UPDATE',
-      actorId: actorId ?? null,
-      entityType: 'employmentOrder',
-      entityId: id,
-      detail: `Заповед ${existing.number}`,
-    });
-    return withRecipientState('employmentOrder', updated);
-  }
-
   async remove(companyId: string, id: string, actorId?: string) {
     const existing = await this.findOne(companyId, id);
+    await this.recipients.assertUnconfirmed(
+      companyId,
+      'employmentOrder',
+      id,
+      'Документът е потвърден от служител и не може да бъде изтрит',
+    );
     await this.prisma.employmentOrder.delete({ where: { id } });
     await this.audit.log(companyId, {
       action: 'DELETE',

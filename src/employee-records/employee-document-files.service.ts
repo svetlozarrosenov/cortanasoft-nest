@@ -8,6 +8,10 @@ import { UploadsService } from '../uploads/uploads.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
 import { EmployeeDocumentFileKind } from '@prisma/client';
 import { decodeUploadedFileName } from '../common/utils/upload-filename';
+import {
+  EmployeeRecordRecipientsService,
+  isDocKind,
+} from './employee-record-recipients.service';
 
 // Полиморфна карта: тип родител → FK колона в employee_document_files
 const ENTITY_TYPE_MAP = {
@@ -39,6 +43,7 @@ export class EmployeeDocumentFilesService {
     private prisma: PrismaService,
     private uploads: UploadsService,
     private audit: EmployeeRecordAuditService,
+    private recipients: EmployeeRecordRecipientsService,
   ) {}
 
   async upload(
@@ -60,6 +65,17 @@ export class EmployeeDocumentFilesService {
 
     // Tenant check — родителят трябва да съществува в тази компания
     await this.validateEntity(companyId, type, entityId);
+
+    // A document issued to people takes new files only until the first of
+    // them confirms it
+    if (isDocKind(type)) {
+      await this.recipients.assertUnconfirmed(
+        companyId,
+        type,
+        entityId,
+        'Документът вече е потвърден и към него не могат да се добавят файлове',
+      );
+    }
 
     // R2 (private) — отделна папка за трудовите досиета
     const { key } = await this.uploads.uploadFile(
@@ -129,6 +145,19 @@ export class EmployeeDocumentFilesService {
 
   async remove(companyId: string, id: string, actorId?: string) {
     const file = await this.findOne(companyId, id);
+    // What was issued to people stays as issued. Job descriptions and the
+    // files of submissions are not issued documents.
+    if (
+      file.employmentContractId ||
+      file.employmentAnnexId ||
+      file.employmentOrderId ||
+      file.terminationId ||
+      file.employeeDocumentId
+    ) {
+      throw new BadRequestException(
+        'Файл от издаден документ не може да бъде изтрит',
+      );
+    }
     await this.uploads.deleteFile(file.fileKey);
     await this.prisma.employeeDocumentFile.delete({ where: { id } });
     await this.audit.log(companyId, {

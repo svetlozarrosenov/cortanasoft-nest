@@ -4,20 +4,18 @@ import {
   Delete,
   Get,
   Param,
-  Patch,
   Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
 import { EmploymentAnnexesService } from './employment-annexes.service';
-import { CreateEmploymentAnnexDto, UpdateEmploymentAnnexDto } from './dto';
+import { CreateEmploymentAnnexDto } from './dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
 import {
   PermissionsGuard,
   RequireCreate,
   RequireDelete,
-  RequireEdit,
   RequireView,
 } from '../common/guards/permissions.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -51,17 +49,6 @@ export class CompanyEmploymentAnnexesController {
   @RequireView('employeeRecords', 'dossiers')
   findOne(@Param('companyId') companyId: string, @Param('id') id: string) {
     return this.service.findOne(companyId, id);
-  }
-
-  @Patch(':id')
-  @RequireEdit('employeeRecords', 'dossiers')
-  update(
-    @Param('companyId') companyId: string,
-    @Param('id') id: string,
-    @Body() dto: UpdateEmploymentAnnexDto,
-    @CurrentUser() user: any,
-  ) {
-    return this.service.update(companyId, id, dto, user.id);
   }
 
   @Delete(':id')

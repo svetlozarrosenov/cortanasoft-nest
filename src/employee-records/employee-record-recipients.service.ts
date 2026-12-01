@@ -103,8 +103,9 @@ const normalise = (value: unknown): string | null => {
 
 /**
  * Fingerprint of a document: the fields a person reads and the files attached
- * to it. Stored on the recipient at confirmation, so a later edit (or a new
- * file) is visible as "confirmed an earlier version".
+ * to it. Stored on the recipient at confirmation as the record of what was
+ * confirmed. An issued document is never edited, and once somebody has
+ * confirmed it neither the document nor its files can change.
  */
 export function documentHash(kind: DocKind, doc: HashableDoc): string {
   const fields = DOC_KINDS[kind].hashed.map((f) => [f, normalise(doc[f])]);
@@ -114,27 +115,12 @@ export function documentHash(kind: DocKind, doc: HashableDoc): string {
     .digest('hex');
 }
 
-export type RecipientState = RecipientRow & { outdated: boolean };
-
-/** Adds the fingerprint and, per recipient, whether they confirmed this version */
+/** Adds the fingerprint of the document as it stands */
 export function withRecipientState<T extends HashableDoc>(
   kind: DocKind,
   doc: T,
-): Omit<T, 'recipients'> & {
-  contentHash: string;
-  recipients: RecipientState[];
-} {
-  const contentHash = documentHash(kind, doc);
-  return {
-    ...doc,
-    contentHash,
-    recipients: (doc.recipients ?? []).map((r) => ({
-      ...r,
-      outdated: Boolean(
-        r.confirmedAt && r.confirmedHash && r.confirmedHash !== contentHash,
-      ),
-    })),
-  };
+): T & { contentHash: string } {
+  return { ...doc, contentHash: documentHash(kind, doc) };
 }
 
 interface Actor {
@@ -239,6 +225,32 @@ export class EmployeeRecordRecipientsService {
     return new Set(members.map((m) => m.userId));
   }
 
+  /**
+   * Refuses when somebody has confirmed the document (read, signed, or served
+   * on paper): from then on it is evidence. A contract also stands for its
+   * annexes, which are deleted together with it.
+   */
+  async assertUnconfirmed(
+    companyId: string,
+    kind: DocKind,
+    docId: string,
+    message: string,
+  ) {
+    const confirmed = await this.prisma.employeeRecordRecipient.count({
+      where: {
+        companyId,
+        confirmedAt: { not: null },
+        OR: [
+          { [DOC_KINDS[kind].fk]: docId },
+          ...(kind === 'employmentContract'
+            ? [{ employmentAnnex: { contractId: docId } }]
+            : []),
+        ],
+      },
+    });
+    if (confirmed > 0) throw new BadRequestException(message);
+  }
+
   private own(doc: LoadedDoc, userId: string) {
     const mine = doc.recipients.find((r) => r.userId === userId);
     // Not a recipient: the document does not exist for this person
@@ -281,7 +293,7 @@ export class EmployeeRecordRecipientsService {
     const doc = await this.load(kind, companyId, id);
     const mine = this.own(doc, actor.id);
     const hash = documentHash(kind, doc);
-    if (mine.confirmedAt && mine.confirmedHash === hash) {
+    if (mine.confirmedAt) {
       throw new BadRequestException('Документът вече е потвърден');
     }
 

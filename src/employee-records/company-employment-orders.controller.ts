@@ -4,20 +4,18 @@ import {
   Delete,
   Get,
   Param,
-  Patch,
   Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
 import { EmploymentOrdersService } from './employment-orders.service';
-import { CreateEmploymentOrderDto, UpdateEmploymentOrderDto } from './dto';
+import { CreateEmploymentOrderDto } from './dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
 import {
   PermissionsGuard,
   RequireCreate,
   RequireDelete,
-  RequireEdit,
   RequireView,
 } from '../common/guards/permissions.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -50,17 +48,6 @@ export class CompanyEmploymentOrdersController {
   @RequireView('employeeRecords', 'dossiers')
   findOne(@Param('companyId') companyId: string, @Param('id') id: string) {
     return this.service.findOne(companyId, id);
-  }
-
-  @Patch(':id')
-  @RequireEdit('employeeRecords', 'dossiers')
-  update(
-    @Param('companyId') companyId: string,
-    @Param('id') id: string,
-    @Body() dto: UpdateEmploymentOrderDto,
-    @CurrentUser() user: any,
-  ) {
-    return this.service.update(companyId, id, dto, user.id);
   }
 
   @Delete(':id')

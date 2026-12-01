@@ -6,7 +6,7 @@ import {
   RECIPIENT_SELECT,
   withRecipientState,
 } from './employee-record-recipients.service';
-import { CreateEmployeeDocumentDto, UpdateEmployeeDocumentDto } from './dto';
+import { CreateEmployeeDocumentDto } from './dto';
 
 /**
  * Documents without a model of their own: a diploma or a medical certificate
@@ -95,41 +95,14 @@ export class EmployeeDocumentsService {
     return this.findOne(companyId, doc.id);
   }
 
-  async update(
-    companyId: string,
-    id: string,
-    dto: UpdateEmployeeDocumentDto,
-    actorId?: string,
-  ) {
-    const existing = await this.findOne(companyId, id);
-    const updated = await this.prisma.employeeDocument.update({
-      where: { id },
-      data: {
-        ...(dto.category !== undefined ? { category: dto.category } : {}),
-        ...(dto.title !== undefined ? { title: dto.title } : {}),
-        ...(dto.documentDate !== undefined
-          ? {
-              documentDate: dto.documentDate
-                ? new Date(dto.documentDate)
-                : null,
-            }
-          : {}),
-        ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
-      },
-      include: this.include,
-    });
-    await this.audit.log(companyId, {
-      action: 'UPDATE',
-      actorId: actorId ?? null,
-      entityType: 'employeeDocument',
-      entityId: id,
-      detail: existing.title,
-    });
-    return withRecipientState('employeeDocument', updated);
-  }
-
   async remove(companyId: string, id: string, actorId?: string) {
     const existing = await this.findOne(companyId, id);
+    await this.recipients.assertUnconfirmed(
+      companyId,
+      'employeeDocument',
+      id,
+      'Документът е потвърден от служител и не може да бъде изтрит',
+    );
     await this.prisma.employeeDocument.delete({ where: { id } });
     await this.audit.log(companyId, {
       action: 'DELETE',

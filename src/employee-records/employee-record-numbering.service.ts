@@ -40,3 +40,21 @@ export class EmployeeRecordNumberingService {
     return `${full}${next.toString().padStart(5, '0')}`;
   }
 }
+
+/**
+ * The text of a document arrives with its other fields already filled in, but
+ * its own number is given only here — so that one field is filled in here.
+ * `field` is the merge field of the number, e.g. "order.number".
+ */
+export function withNumber(
+  content: string | null | undefined,
+  field: string,
+  number: string,
+): string | null {
+  if (!content) return null;
+  const token = new RegExp(
+    `\\{\\{\\s*${field.replace('.', '\\.')}\\s*\\}\\}`,
+    'g',
+  );
+  return content.replace(token, number);
+}

@@ -1,16 +1,16 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { EmployeeRecordNumberingService } from './employee-record-numbering.service';
+import {
+  EmployeeRecordNumberingService,
+  withNumber,
+} from './employee-record-numbering.service';
 import { EmployeeRecordAuditService } from './employee-record-audit.service';
 import {
   EmployeeRecordRecipientsService,
   RECIPIENT_SELECT,
   withRecipientState,
 } from './employee-record-recipients.service';
-import {
-  CreateEmploymentContractDto,
-  UpdateEmploymentContractDto,
-} from './dto';
+import { CreateEmploymentContractDto } from './dto';
 
 @Injectable()
 export class EmploymentContractsService {
@@ -73,7 +73,7 @@ export class EmploymentContractsService {
           salary: dto.salary ?? null,
           workingHours: dto.workingHours ?? null,
           probationMonths: dto.probationMonths ?? null,
-          content: dto.content ?? null,
+          content: withNumber(dto.content, 'contract.number', number),
           notes: dto.notes ?? null,
           userId: dto.userId,
           createdById: userId,
@@ -103,54 +103,14 @@ export class EmploymentContractsService {
     return this.findOne(companyId, contract.id);
   }
 
-  async update(
-    companyId: string,
-    id: string,
-    dto: UpdateEmploymentContractDto,
-    actorId?: string,
-  ) {
-    const existing = await this.findOne(companyId, id);
-    const updated = await this.prisma.employmentContract.update({
-      where: { id },
-      data: {
-        ...(dto.number !== undefined ? { number: dto.number } : {}),
-        ...(dto.type !== undefined ? { type: dto.type } : {}),
-        ...(dto.status !== undefined ? { status: dto.status } : {}),
-        ...(dto.position !== undefined ? { position: dto.position } : {}),
-        ...(dto.nkpdCode !== undefined ? { nkpdCode: dto.nkpdCode } : {}),
-        ...(dto.startDate !== undefined
-          ? { startDate: new Date(dto.startDate) }
-          : {}),
-        ...(dto.endDate !== undefined
-          ? { endDate: dto.endDate ? new Date(dto.endDate) : null }
-          : {}),
-        ...(dto.salary !== undefined ? { salary: dto.salary } : {}),
-        ...(dto.workingHours !== undefined
-          ? { workingHours: dto.workingHours }
-          : {}),
-        ...(dto.probationMonths !== undefined
-          ? { probationMonths: dto.probationMonths }
-          : {}),
-        ...(dto.content !== undefined ? { content: dto.content } : {}),
-        ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
-      },
-      include: this.include,
-    });
-
-    await this.audit.log(companyId, {
-      action: 'UPDATE',
-      actorId: actorId ?? null,
-      targetUserId: existing.userId,
-      entityType: 'employmentContract',
-      entityId: id,
-      detail: `Трудов договор ${existing.number}`,
-    });
-
-    return withRecipientState('employmentContract', updated);
-  }
-
   async remove(companyId: string, id: string, actorId?: string) {
     const existing = await this.findOne(companyId, id);
+    await this.recipients.assertUnconfirmed(
+      companyId,
+      'employmentContract',
+      id,
+      'Документът е потвърден от служител и не може да бъде изтрит',
+    );
     await this.prisma.employmentContract.delete({ where: { id } });
     await this.audit.log(companyId, {
       action: 'DELETE',
