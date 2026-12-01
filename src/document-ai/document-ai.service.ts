@@ -298,7 +298,7 @@ export class DocumentAIService implements OnModuleInit {
       }
       if (msg.includes('credit balance')) {
         throw new BadRequestException(
-          'Anthropic ключът е без кредити. Заредете от console.anthropic.com → Billing и опитайте отново.',
+          'Anthropic ключът е без кредити. Заредете кредити от Claude Console (platform.claude.com) → Billing и опитайте отново.',
         );
       }
       if (apiError.status === 429) {
