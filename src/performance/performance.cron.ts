@@ -98,7 +98,7 @@ export class PerformanceCronService {
         if (bosses.size) {
           await this.push.sendToUsers([...bosses], {
             title: 'Просрочени оценки в екипа ви',
-            body: `„${cycle.name}“: ръководители от екипа ви не са изпратили оценките си в срок.`,
+            body: `„${cycle.name}“: оценяващи от екипа ви не са изпратили оценките си в срок.`,
             url: `/dashboard/${cycle.companyId}/hr/performance/my`,
             tag: `review-escalation-${cycle.id}`,
           });

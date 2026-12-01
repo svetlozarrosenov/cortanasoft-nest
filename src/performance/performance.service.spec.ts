@@ -114,6 +114,36 @@ describe('stageOf', () => {
 });
 
 describe('PerformanceService — who sees what', () => {
+  it('the person being reviewed reads the shared assessment but not who wrote it', async () => {
+    const { service } = build(review({ managerSubmittedAt: new Date(), sharedAt: new Date() }));
+    const r = await service.getReview('co', 'r1', viewer('emp'));
+    expect(r.managerAnswers).toEqual({ achievements: { text: 'Силна година' } });
+    expect(r.reviewer).toBeNull();
+    expect(r.reviewerId).toBeNull();
+  });
+
+  it('whoever may assign reviewers knows the reviewer, even of their own review', async () => {
+    const { service } = build();
+    const r = await service.getReview('co', 'r1', viewer('emp', { hrView: true }));
+    expect(r.role).toBe('reviewee');
+    expect(r.reviewer).toEqual({ id: 'boss', firstName: 'Борис', lastName: 'Петров' });
+  });
+
+  it('the reviewer and HR see who reviews', async () => {
+    const { service } = build();
+    expect((await service.getReview('co', 'r1', viewer('boss'))).reviewerId).toBe('boss');
+    expect((await service.getReview('co', 'r1', viewer('hr', { hrView: true }))).reviewerId).toBe('boss');
+  });
+
+  it('the list of my own reviews does not name the reviewer either', async () => {
+    const { service, prisma } = build();
+    prisma.performanceReview.findMany.mockResolvedValue([review()]);
+    (prisma.userCompany as Record<string, unknown>).findFirst = jest.fn().mockResolvedValue({ role: { permissions: {} } });
+    const mine = await service.mine('co', 'emp');
+    expect(mine.own).toHaveLength(1);
+    expect(mine.own[0].reviewer).toBeNull();
+  });
+
   it('the employee never sees the private note, nor the manager\'s part before it is shared', async () => {
     const { service } = build(review({ managerSubmittedAt: new Date() }));
     const r = await service.getReview('co', 'r1', viewer('emp'));

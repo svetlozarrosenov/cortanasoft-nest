@@ -65,7 +65,7 @@ export const DEFAULT_QUESTIONS: ReviewQuestion[] = [
     id: 'support',
     type: 'TEXT',
     title: 'Каква подкрепа е нужна?',
-    help: 'Обучение, ресурси или помощ от ръководителя и екипа.',
+    help: 'Обучение, ресурси или помощ от екипа.',
     audience: 'BOTH',
     required: false,
   },

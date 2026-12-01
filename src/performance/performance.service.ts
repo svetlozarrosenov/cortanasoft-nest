@@ -10,6 +10,7 @@ import { PushNotificationsService } from '../push-notifications/push-notificatio
 import { checkPermission } from '../common/guards/permissions.guard';
 import { RolePermissions } from '../common/config/permissions.config';
 import {
+  ALL_SCOPE,
   HrScopeService,
   inScope,
   scopeWhere,
@@ -517,9 +518,15 @@ export class PerformanceService {
     return role;
   }
 
-  /** The review as this viewer is allowed to see it */
-  private present(review: ReviewRow, role: Role) {
+  /**
+   * The review as this viewer is allowed to see it. The person being reviewed
+   * reads the assessment but is not told who wrote it: that is known to the
+   * reviewer and to those with the right to the page where reviewers are
+   * assigned (hr.performance) — `knowsReviewer`.
+   */
+  private present(review: ReviewRow, role: Role, knowsReviewer = true) {
     const { cycle, privateNote, managerAnswers, selfAnswers, ...rest } = review;
+    const namesReviewer = role !== 'reviewee' || knowsReviewer;
     const shared = !!review.sharedAt;
     // The manager reads the self-assessment once it is handed in (or when
     // the cycle has none); the employee reads the manager's once it is shared
@@ -527,6 +534,8 @@ export class PerformanceService {
     const seesManager = role !== 'reviewee' || shared;
     return {
       ...rest,
+      reviewerId: namesReviewer ? review.reviewerId : null,
+      reviewer: namesReviewer ? review.reviewer : null,
       role,
       stage: stageOf(review),
       selfAnswers: seesSelf ? selfAnswers : {},
@@ -554,7 +563,11 @@ export class PerformanceService {
 
   async getReview(companyId: string, id: string, viewer: ReviewViewer) {
     const review = await this.reviewOf(companyId, id);
-    return this.present(review, this.requireRole(review, viewer));
+    return this.present(
+      review,
+      this.requireRole(review, viewer),
+      viewer.hrView,
+    );
   }
 
   /** Everything waiting for me, my team's reviews, and my past reviews */
@@ -568,8 +581,9 @@ export class PerformanceService {
       include: REVIEW_INCLUDE,
       orderBy: { cycle: { periodEnd: 'desc' } },
     });
+    const { hrView } = await this.viewer(companyId, userId, ALL_SCOPE);
     const brief = (r: ReviewRow, role: Role) => {
-      const p = this.present(r, role);
+      const p = this.present(r, role, hrView);
       return {
         id: p.id,
         role,
@@ -715,7 +729,7 @@ export class PerformanceService {
         tag: `review-${id}`,
       });
     }
-    return this.present(updated, 'reviewee');
+    return this.present(updated, 'reviewee', viewer.hrView);
   }
 
   async saveManager(
@@ -777,11 +791,11 @@ export class PerformanceService {
     });
     await this.push.sendToUser(review.userId, {
       title: 'Оценката ви е готова',
-      body: `„${review.cycle.name}“: ръководителят сподели оценката ви.`,
+      body: `„${review.cycle.name}“: оценката ви е споделена.`,
       url: `/dashboard/${companyId}/hr/performance/my`,
       tag: `review-${id}`,
     });
-    return this.present(updated, role);
+    return this.present(updated, role, viewer.hrView);
   }
 
   async acknowledge(
@@ -817,7 +831,7 @@ export class PerformanceService {
         tag: `review-${id}`,
       });
     }
-    return this.present(updated, 'reviewee');
+    return this.present(updated, 'reviewee', viewer.hrView);
   }
 
   // ---------- HR actions on a single review ----------
