@@ -460,6 +460,7 @@ export class InventoryService {
       page = 1,
       limit = 20,
       forSale,
+      stockOnly,
     } = query;
     // Партиите/серийните се ограничават до склада в заявката, освен ако
     // се иска разбивка по всички складове (броят за склада се смята по-долу)
@@ -469,7 +470,11 @@ export class InventoryService {
     // Build product filter
     const productWhere: Prisma.ProductWhereInput = {
       companyId,
-      ...(type && { type }),
+      ...(type
+        ? { type }
+        : stockOnly
+          ? { type: { not: 'SERVICE' as const } }
+          : {}),
       ...(categoryId && { categoryId }),
       // Всяка дума от търсенето трябва да съвпадне в име/SKU/баркод/категория
       ...buildTokenSearch<Prisma.ProductWhereInput>(search, [

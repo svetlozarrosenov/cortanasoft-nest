@@ -115,6 +115,13 @@ export class QueryStockLevelsDto {
   @IsBoolean()
   forSale?: boolean;
 
+  // Only products that are kept in stock: leaves out services, which have no
+  // quantity. The sale catalog does not set it, since services are sold there.
+  @IsOptional()
+  @Transform(({ value }) => value === 'true' || value === true)
+  @IsBoolean()
+  stockOnly?: boolean;
+
   // С locationId: наличността (totalQuantity, hasStock) е за този склад, но
   // locationBreakdown връща всички складове — каталогът в продажбата показва
   // „тук 0, в другия склад 4“

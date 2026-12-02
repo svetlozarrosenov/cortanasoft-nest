@@ -7,3 +7,6 @@ dist
 
 /generated/prisma
 .next/
+
+# local database dumps
+/backups/
