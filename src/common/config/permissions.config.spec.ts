@@ -204,6 +204,48 @@ describe('PERMISSIONS_CONFIG structure', () => {
 
 // ─── createEmptyPermissions ─────────────────────────────────────────────────
 
+describe('expenses list columns', () => {
+  const expensesTable = () =>
+    PERMISSIONS_CONFIG.find((m) => m.key === 'erp')!
+      .pages.find((p) => p.key === 'expenses')!
+      .tables!.find((t) => t.key === 'expensesList')!;
+
+  it('has the three dates as separate columns, visible by default', () => {
+    const byKey = Object.fromEntries(
+      expensesTable().columns.map((c) => [c.key, c]),
+    );
+    for (const key of ['date', 'dueDate', 'paidAt']) {
+      expect(byKey[key]).toBeDefined();
+      expect(byKey[key].optIn).toBeFalsy();
+    }
+    expect(byKey.date.labelKey).toBe('modules.erp.expenseDate');
+  });
+
+  it('a role saved before the new columns gets them without losing its own', () => {
+    const stored = ['description', 'category', 'amount', 'date', 'status'];
+    const role: any = {
+      modules: {
+        erp: {
+          enabled: true,
+          pages: {
+            expenses: {
+              enabled: true,
+              actions: { view: true },
+              tables: { expensesList: { enabled: true, columns: [...stored] } },
+            },
+          },
+        },
+      },
+    };
+    const columns =
+      normalizePermissions(role).modules.erp.pages.expenses.tables!
+        .expensesList.columns;
+    expect(columns).toEqual(expect.arrayContaining(stored));
+    expect(columns).toEqual(expect.arrayContaining(['dueDate', 'paidAt']));
+    expect(new Set(columns).size).toBe(columns.length);
+  });
+});
+
 describe('createEmptyPermissions', () => {
   let empty: RolePermissions;
 

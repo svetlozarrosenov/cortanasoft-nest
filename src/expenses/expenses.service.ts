@@ -17,6 +17,10 @@ import { Prisma, ExpenseCategory } from '@prisma/client';
 import { ErrorMessages } from '../common/constants/error-messages';
 import { alignLineVat } from '../common/utils/vat-rounding';
 import { isExpenseEditLocked, withEditLock } from './expense-edit-lock';
+import {
+  ExpensePaidDateError,
+  resolveExpensePaidAt,
+} from './expense-paid-date';
 
 @Injectable()
 export class ExpensesService {
@@ -651,11 +655,23 @@ export class ExpensesService {
       );
     }
 
+    // The payment may have happened earlier than the moment it is recorded;
+    // the allowed range lives in expense-paid-date.ts
+    let paidAt: Date;
+    try {
+      paidAt = resolveExpensePaidAt(dto?.paidAt);
+    } catch (err) {
+      if (err instanceof ExpensePaidDateError) {
+        throw new BadRequestException(err.message);
+      }
+      throw err;
+    }
+
     return this.prisma.expense.update({
       where: { id },
       data: {
         status: 'PAID',
-        paidAt: new Date(),
+        paidAt,
         // Ако при плащането е уточнен начин — записва се; иначе остава въведеният
         ...(dto?.paymentMethod ? { paymentMethod: dto.paymentMethod } : {}),
       },

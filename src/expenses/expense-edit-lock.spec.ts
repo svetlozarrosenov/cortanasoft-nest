@@ -43,13 +43,14 @@ describe('expense edit lock', () => {
     }
   });
 
-  it('expense from September paid in October stays open through October', () => {
+  it('paid expense: the month it was entered in counts, not the payment date', () => {
+    // entered in September, marked paid in October: closed with September
     const e = { ...base, status: 'PAID', paidAt: d('2026-10-07T09:00:00Z') };
-    expect(isExpenseEditLocked(e, d('2026-10-31T20:00:00Z'))).toBe(false);
-    expect(isExpenseEditLocked(e, d('2026-10-31T22:00:00Z'))).toBe(true);
+    expect(isExpenseEditLocked(e, d('2026-09-30T20:00:00Z'))).toBe(false);
+    expect(isExpenseEditLocked(e, d('2026-09-30T21:00:00Z'))).toBe(true);
   });
 
-  it('entered as paid with last month\'s document date: the entry month counts', () => {
+  it('entered now as paid last month: open until the end of this month', () => {
     const e = {
       ...base,
       status: 'PAID',

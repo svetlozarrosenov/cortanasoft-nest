@@ -1,11 +1,10 @@
-// Заключване на приключените разходи.
+// Edit lock for closed expenses.
 //
-// Платен разход се редактира до края на месеца, в който е станал платен;
-// анулиран се възстановява до края на месеца на анулирането. Чакащите и
-// одобрените не се заключват. Разход, въведен направо като платен, носи за
-// дата на плащане датата на документа — затова се взима по-късното от
-// плащането и въвеждането (бележка от миналия месец, въведена днес, остава
-// отворена до края на този месец).
+// A paid expense can be edited until the end of the month in which it was
+// entered into the system (createdAt). The payment date, the due date and the
+// document date play no part: an expense entered today as paid last month stays
+// open until the end of this month. A cancelled one can be restored until the
+// end of the month it was cancelled in. Pending and approved are never locked.
 
 const TIME_ZONE = 'Europe/Sofia';
 
@@ -51,10 +50,7 @@ export interface ExpenseLockSource {
 /** Моментът, от който разходът е заключен; null = не се заключва. */
 export function expenseEditableUntil(expense: ExpenseLockSource): Date | null {
   if (expense.status === 'PAID') {
-    const paid = expense.paidAt ?? expense.createdAt;
-    return startOfNextLocalMonth(
-      paid > expense.createdAt ? paid : expense.createdAt,
-    );
+    return startOfNextLocalMonth(expense.createdAt);
   }
   if (expense.status === 'CANCELLED') {
     return startOfNextLocalMonth(expense.cancelledAt ?? expense.updatedAt);
