@@ -20,6 +20,31 @@ interface ServiceAccountJson {
   type?: string;
 }
 
+/**
+ * The reports are about the public site. The same Google tag keeps counting
+ * after a visitor signs in, so without this filter the dashboard pages of
+ * the customers crowd out the marketing pages they are meant to describe.
+ */
+const INTERNAL_PATH_PREFIXES = [
+  '/dashboard',
+  '/login',
+  '/forgot-password',
+  '/reset-password',
+  '/case/',
+];
+const PUBLIC_PAGES_ONLY = {
+  notExpression: {
+    orGroup: {
+      expressions: INTERNAL_PATH_PREFIXES.map((value) => ({
+        filter: {
+          fieldName: 'pagePath',
+          stringFilter: { matchType: 'BEGINS_WITH' as const, value },
+        },
+      })),
+    },
+  },
+};
+
 @Injectable()
 export class AnalyticsGoogleService {
   private readonly logger = new Logger(AnalyticsGoogleService.name);
@@ -206,6 +231,7 @@ export class AnalyticsGoogleService {
     const [summary] = await client.client.runReport({
       property,
       dateRanges: [{ startDate, endDate: 'today' }],
+      dimensionFilter: PUBLIC_PAGES_ONLY,
       metrics: [
         { name: 'activeUsers' },
         { name: 'sessions' },
@@ -219,6 +245,7 @@ export class AnalyticsGoogleService {
     const [byDate] = await client.client.runReport({
       property,
       dateRanges: [{ startDate, endDate: 'today' }],
+      dimensionFilter: PUBLIC_PAGES_ONLY,
       dimensions: [{ name: 'date' }],
       metrics: [
         { name: 'activeUsers' },
@@ -231,15 +258,17 @@ export class AnalyticsGoogleService {
     const [topPages] = await client.client.runReport({
       property,
       dateRanges: [{ startDate, endDate: 'today' }],
+      dimensionFilter: PUBLIC_PAGES_ONLY,
       dimensions: [{ name: 'pagePath' }, { name: 'pageTitle' }],
       metrics: [{ name: 'screenPageViews' }, { name: 'activeUsers' }],
       orderBys: [{ metric: { metricName: 'screenPageViews' }, desc: true }],
-      limit: 10,
+      limit: 30,
     });
 
     const [sources] = await client.client.runReport({
       property,
       dateRanges: [{ startDate, endDate: 'today' }],
+      dimensionFilter: PUBLIC_PAGES_ONLY,
       dimensions: [{ name: 'sessionSource' }],
       metrics: [{ name: 'sessions' }],
       orderBys: [{ metric: { metricName: 'sessions' }, desc: true }],
@@ -249,6 +278,7 @@ export class AnalyticsGoogleService {
     const [countries] = await client.client.runReport({
       property,
       dateRanges: [{ startDate, endDate: 'today' }],
+      dimensionFilter: PUBLIC_PAGES_ONLY,
       dimensions: [{ name: 'country' }],
       metrics: [{ name: 'activeUsers' }],
       orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
@@ -258,6 +288,7 @@ export class AnalyticsGoogleService {
     const [devices] = await client.client.runReport({
       property,
       dateRanges: [{ startDate, endDate: 'today' }],
+      dimensionFilter: PUBLIC_PAGES_ONLY,
       dimensions: [{ name: 'deviceCategory' }],
       metrics: [{ name: 'sessions' }],
     });
@@ -277,12 +308,14 @@ export class AnalyticsGoogleService {
         sessions: Number(row.metricValues?.[1]?.value || 0),
         pageViews: Number(row.metricValues?.[2]?.value || 0),
       })),
-      topPages: (topPages.rows || []).map((row) => ({
-        path: row.dimensionValues?.[0]?.value || '',
-        title: row.dimensionValues?.[1]?.value || '',
-        pageViews: Number(row.metricValues?.[0]?.value || 0),
-        activeUsers: Number(row.metricValues?.[1]?.value || 0),
-      })),
+      topPages: this.mergeByPath(
+        (topPages.rows || []).map((row) => ({
+          path: row.dimensionValues?.[0]?.value || '',
+          title: row.dimensionValues?.[1]?.value || '',
+          pageViews: Number(row.metricValues?.[0]?.value || 0),
+          activeUsers: Number(row.metricValues?.[1]?.value || 0),
+        })),
+      ),
       sources: (sources.rows || []).map((row) => ({
         source: row.dimensionValues?.[0]?.value || '',
         sessions: Number(row.metricValues?.[0]?.value || 0),
@@ -296,6 +329,34 @@ export class AnalyticsGoogleService {
         sessions: Number(row.metricValues?.[0]?.value || 0),
       })),
     };
+  }
+
+  /**
+   * Google returns one row per page and title, so a page whose title was
+   * changed in the period shows up twice. One row per page, under the title
+   * with the most views.
+   */
+  private mergeByPath(
+    rows: {
+      path: string;
+      title: string;
+      pageViews: number;
+      activeUsers: number;
+    }[],
+  ) {
+    const byPath = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      const seen = byPath.get(row.path);
+      if (!seen) {
+        byPath.set(row.path, { ...row });
+        continue;
+      }
+      if (row.pageViews > seen.pageViews) seen.title = row.title;
+      seen.pageViews += row.pageViews;
+      // The same visitor can be behind both rows: the larger is the floor
+      seen.activeUsers = Math.max(seen.activeUsers, row.activeUsers);
+    }
+    return [...byPath.values()].sort((a, b) => b.pageViews - a.pageViews);
   }
 
   async getRealtime() {
