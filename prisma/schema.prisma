@@ -4569,6 +4569,22 @@ model GoogleAnalyticsConfig {
   @@map("google_analytics_config")
 }
 
+// ==================== SEO (GOOGLE SEARCH CONSOLE) ====================
+// Platform-level, not per company: how Google sees the public pages of the
+// site. Google gives no history of the index state, so one row is saved each
+// time an admin runs the check and the history is read from here.
+
+model SeoIndexSnapshot {
+  id        String   @id @default(cuid())
+  checkedAt DateTime @default(now())
+  total     Int // pages checked (the ones in the sitemap)
+  indexed   Int // of them, in Google's index
+  pages     Json // per-page result as returned to the admin page
+
+  @@index([checkedAt])
+  @@map("seo_index_snapshots")
+}
+
 // ==================== META PIXEL ====================
 // Singleton конфиг за Meta (Facebook) Pixel — само за OWNER компанията.
 // scriptHtml съдържа целия `<script>...</script>` blob, копиран от Meta Events Manager.

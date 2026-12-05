@@ -42,17 +42,68 @@ export class AnalyticsGoogleService {
     };
   }
 
+  /**
+   * The Google service account this installation works with: the one from the
+   * environment when present, otherwise the one saved on the Analytics page.
+   * Same order as the Analytics client, so both features use one identity.
+   */
+  async getServiceAccountCredentials(): Promise<{
+    client_email: string;
+    private_key: string;
+  } | null> {
+    const fromEnv = this.getFirebaseEnvCredentials();
+    if (fromEnv) return fromEnv;
+    const config = await this.prisma.googleAnalyticsConfig.findFirst({
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!config?.serviceAccountJsonEncrypted) return null;
+    const parsed = JSON.parse(
+      decryptSecret(config.serviceAccountJsonEncrypted),
+    ) as ServiceAccountJson;
+    if (!parsed.client_email || !parsed.private_key) return null;
+    return {
+      client_email: parsed.client_email,
+      private_key: parsed.private_key,
+    };
+  }
+
   async getConfig() {
     const config = await this.prisma.googleAnalyticsConfig.findFirst({
       orderBy: { createdAt: 'desc' },
     });
     if (!config) return null;
+    return this.toPublicConfig(config);
+  }
+
+  /**
+   * What the admin page gets. `hasServiceAccount` answers "can the reports be
+   * read": a property is set and there is an account to read it with — the
+   * one from the environment or a saved key. It used to look only at the
+   * saved key, so an installation working with the environment account never
+   * got past the setup form.
+   */
+  private toPublicConfig(config: {
+    id: string;
+    measurementId: string | null;
+    propertyId: string | null;
+    serviceAccountEmail: string | null;
+    serviceAccountJsonEncrypted: string | null;
+    isActive: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+  }) {
+    const serverAccount = this.getFirebaseEnvCredentials();
     return {
       id: config.id,
       measurementId: config.measurementId,
       propertyId: config.propertyId,
-      serviceAccountEmail: config.serviceAccountEmail,
-      hasServiceAccount: !!config.serviceAccountJsonEncrypted,
+      serviceAccountEmail:
+        serverAccount?.client_email ?? config.serviceAccountEmail,
+      hasServiceAccount:
+        !!config.propertyId &&
+        (!!serverAccount || !!config.serviceAccountJsonEncrypted),
+      // The account comes with the installation: no key has to be pasted
+      usesServerAccount: !!serverAccount,
       isActive: config.isActive,
       createdAt: config.createdAt,
       updatedAt: config.updatedAt,
@@ -135,22 +186,15 @@ export class AnalyticsGoogleService {
         })
       : await this.prisma.googleAnalyticsConfig.create({ data });
 
-    return {
-      id: saved.id,
-      measurementId: saved.measurementId,
-      propertyId: saved.propertyId,
-      serviceAccountEmail: saved.serviceAccountEmail,
-      hasServiceAccount: !!saved.serviceAccountJsonEncrypted,
-      isActive: saved.isActive,
-      createdAt: saved.createdAt,
-      updatedAt: saved.updatedAt,
-    };
+    return this.toPublicConfig(saved);
   }
 
   async deleteConfig() {
     const existing = await this.prisma.googleAnalyticsConfig.findFirst();
     if (!existing) return { success: true };
-    await this.prisma.googleAnalyticsConfig.delete({ where: { id: existing.id } });
+    await this.prisma.googleAnalyticsConfig.delete({
+      where: { id: existing.id },
+    });
     return { success: true };
   }
 
@@ -176,7 +220,11 @@ export class AnalyticsGoogleService {
       property,
       dateRanges: [{ startDate, endDate: 'today' }],
       dimensions: [{ name: 'date' }],
-      metrics: [{ name: 'activeUsers' }, { name: 'sessions' }, { name: 'screenPageViews' }],
+      metrics: [
+        { name: 'activeUsers' },
+        { name: 'sessions' },
+        { name: 'screenPageViews' },
+      ],
       orderBys: [{ dimension: { dimensionName: 'date' } }],
     });
 
@@ -323,7 +371,10 @@ export class AnalyticsGoogleService {
     return new BetaAnalyticsDataClient({ credentials });
   }
 
-  private async testCredentials(propertyId: string, serviceAccountJson: string) {
+  private async testCredentials(
+    propertyId: string,
+    serviceAccountJson: string,
+  ) {
     try {
       const client = this.buildClient(serviceAccountJson);
       await client.runReport({
@@ -360,7 +411,9 @@ export class AnalyticsGoogleService {
   }
 
   private singleRowMetrics(
-    report: { rows?: { metricValues?: { value?: string | null }[] | null }[] | null },
+    report: {
+      rows?: { metricValues?: { value?: string | null }[] | null }[] | null;
+    },
     metricNames: string[],
   ) {
     const row = report.rows?.[0];

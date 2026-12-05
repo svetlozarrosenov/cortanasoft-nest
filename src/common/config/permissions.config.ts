@@ -1289,6 +1289,11 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         labelKey: 'modules.admin.metaPixel',
         actions: ['view', 'edit'],
       },
+      {
+        key: 'seo',
+        labelKey: 'modules.admin.seo.title',
+        actions: ['view', 'edit'],
+      },
     ],
   },
   {
