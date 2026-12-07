@@ -304,6 +304,14 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         actions: ['view', 'create', 'edit', 'delete'],
       },
       {
+        // Several sale lines printed on the invoice as one line with a free
+        // text. Without it the sale form does not show the grouping and the
+        // backend drops new groups.
+        key: 'invoiceSummaryLine',
+        labelKey: 'modules.erp.invoiceSummaryPermission',
+        actions: ['view'],
+      },
+      {
         key: 'invoices',
         labelKey: 'modules.erp.invoices',
         actions: ['view', 'create', 'edit', 'delete'],

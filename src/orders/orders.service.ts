@@ -398,6 +398,7 @@ export class OrdersService {
           unitCost: siteLine.unitCost,
           directDelivery: false,
           stockDeducted: false,
+          printGroup: item.printGroup?.trim() || null,
         };
       }
 
@@ -417,6 +418,7 @@ export class OrdersService {
         locationId: directDelivery ? undefined : item.locationId,
         directDelivery,
         ...(directDelivery && { stockDeducted: false }),
+        printGroup: item.printGroup?.trim() || null,
       };
     });
 
@@ -1242,10 +1244,27 @@ export class OrdersService {
     // false = ролята няма erp.directDelivery: може да запази вече съществуващи
     // директни редове (редовете се пресъздават при всяка редакция), но не и
     // да добави директен ред към поръчка, която досега не е имала такива.
-    opts: { canDirectDelivery?: boolean; canSiteIssues?: boolean } = {},
+    opts: {
+      canDirectDelivery?: boolean;
+      canSiteIssues?: boolean;
+      canPrintGroups?: boolean;
+    } = {},
   ) {
     const order = await this.findOne(companyId, id);
     this.assertNotManualRefund(dto.paymentStatus);
+
+    // Print groups: without the permission the groups the sale already has
+    // are kept (the form sends them back), but no new ones are made.
+    if (opts.canPrintGroups === false && dto.items) {
+      const existing = new Set(
+        order.items.map((o) => o.printGroup).filter(Boolean),
+      );
+      for (const it of dto.items) {
+        if (it.printGroup && !existing.has(it.printGroup.trim())) {
+          it.printGroup = undefined;
+        }
+      }
+    }
 
     // Същото правило за редовете от „Изписване към обект": без правото се
     // пазят съществуващите, но не се добавят нови.

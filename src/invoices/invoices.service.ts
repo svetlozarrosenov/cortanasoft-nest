@@ -339,6 +339,7 @@ export class InvoicesService {
             discount: item.discount,
             total: item.subtotal,
             orderItemId: item.id,
+            printGroup: item.printGroup,
           }))
         : [
             {
@@ -668,6 +669,7 @@ export class InvoicesService {
       discount: item.discount,
       total: item.subtotal,
       orderItemId: item.id,
+      printGroup: item.printGroup,
     }));
 
     const deductionTemplate = dto.deductionDescriptionTemplate?.trim();

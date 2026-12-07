@@ -35,6 +35,16 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { ExportService } from '../common/export/export.service';
 import type { ExportFormat } from '../common/export/export.service';
 
+// Print groups (several sale lines printed as one invoice line) are behind
+// erp.invoiceSummaryLine: without it the form does not show them.
+const canPrintGroups = (user: any) =>
+  checkPermission(
+    user?.currentRole?.permissions,
+    'erp',
+    'invoiceSummaryLine',
+    'view',
+  );
+
 // Директните редове (drop-ship) са зад отделно право — роля без него не
 // вижда чекбокса в UI-а, а тук отказваме и ръчно пратен payload.
 const canDirectDelivery = (user: any) =>
@@ -100,6 +110,9 @@ export class CompanyOrdersController {
       throw new ForbiddenException(
         'Нямате право да добавяте материали от изписване към обект',
       );
+    }
+    if (!canPrintGroups(user)) {
+      dto.items?.forEach((it) => (it.printGroup = undefined));
     }
     return this.ordersService
       .create(companyId, user.id, dto)
@@ -207,6 +220,7 @@ export class CompanyOrdersController {
       .update(companyId, id, dto, {
         canDirectDelivery: canDirectDelivery(user),
         canSiteIssues: canSiteIssues(user),
+        canPrintGroups: canPrintGroups(user),
       })
       .then((o) => stripDirectDeliveries(user, o));
   }

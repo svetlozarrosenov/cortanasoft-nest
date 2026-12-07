@@ -2175,6 +2175,11 @@ model OrderItem {
   siteIssueItemId String?
   siteIssueItem   SiteIssueItem? @relation(fields: [siteIssueItemId], references: [id], onDelete: SetNull)
 
+  // Lines with the same text here are printed on the invoice as one line
+  // with that text (one per VAT rate). The sale, the stock and the reports
+  // keep working with the real lines. Gate: erp.invoiceSummaryLine.
+  printGroup String?
+
   invoiceItems InvoiceItem[]
 
   // Точно от кои партиди (и по колко) е изписан редът. Попълва се при
@@ -2657,6 +2662,10 @@ model InvoiceItem {
   // Връзка към оригиналния ред от поръчката
   orderItemId String?
   orderItem   OrderItem? @relation(fields: [orderItemId], references: [id])
+
+  // Copied from the sale line when the invoice is issued, so a later change
+  // of the groups in the sale does not change an issued document.
+  printGroup String?
 
   @@index([orderItemId])
   @@index([invoiceId])

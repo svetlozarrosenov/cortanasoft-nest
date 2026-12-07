@@ -67,6 +67,13 @@ export class CreateOrderItemDto {
   @IsString()
   @IsOptional()
   siteIssueItemId?: string;
+
+  // Lines with the same text are printed on the invoice as one line with it.
+  // Needs erp.invoiceSummaryLine; without it only existing groups are kept.
+  @IsString()
+  @IsOptional()
+  @MaxLength(500)
+  printGroup?: string;
 }
 
 /**
