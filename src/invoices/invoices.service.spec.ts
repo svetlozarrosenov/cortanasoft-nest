@@ -37,6 +37,9 @@ const mockPrisma: any = {
   customer: {
     findFirst: jest.fn(),
   },
+  // Row lock on the sale and the per-company number lock
+  $queryRaw: jest.fn().mockResolvedValue([]),
+  $executeRaw: jest.fn().mockResolvedValue(0),
   $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
 };
 
@@ -74,6 +77,19 @@ describe('InvoicesService', () => {
       items: [
         { id: 'oi1', productId: 'p1', quantity: 10, unitPrice: 100, vatRate: 20, discount: 0, subtotal: 1000, product: { name: 'Product' } },
       ],
+    });
+
+    it('locks the sale before reading it, so two requests cannot both pass the checks', async () => {
+      mockPrisma.order.findFirst.mockResolvedValue(makeOrder('CONFIRMED'));
+      mockPrisma.invoice.findFirst.mockResolvedValue(null);
+      mockPrisma.invoice.create.mockResolvedValue({ id: 'inv1', status: 'DRAFT' });
+
+      await service.createFromOrder('c1', 'u1', { orderId: 'ord1' } as any);
+
+      const lockCall = mockPrisma.$queryRaw.mock.invocationCallOrder[0];
+      const readCall = mockPrisma.order.findFirst.mock.invocationCallOrder[0];
+      expect(mockPrisma.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+      expect(lockCall).toBeLessThan(readCall);
     });
 
     it('should create invoice from CONFIRMED order', async () => {

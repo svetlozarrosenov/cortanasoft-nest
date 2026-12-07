@@ -36,6 +36,19 @@ export class InvoicesService {
     return tx ? fn(tx) : this.prisma.$transaction(fn);
   }
 
+  // Invoices of one sale are issued one at a time. The row lock makes a second
+  // request wait until the first has committed, so it then reads what is
+  // already invoiced instead of the state from before. Without it two requests
+  // a few milliseconds apart both passed the checks and the sale was invoiced
+  // twice.
+  private async lockOrder(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    orderId: string,
+  ): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND "companyId" = ${companyId} FOR UPDATE`;
+  }
+
   // Една обща номерация за всички фактури на компанията (обикновени, авансови,
   // окончателни): последният номер + 1, 10 цифри с водещи нули.
   private async generateInvoiceNumber(
@@ -43,6 +56,13 @@ export class InvoicesService {
     tx?: Prisma.TransactionClient,
   ): Promise<string> {
     const db = tx || this.prisma;
+    // One number at a time per company: without this two invoices issued at
+    // the same moment read the same last number and one of them fails on the
+    // unique index. The lock is released when the transaction ends.
+    if (tx) {
+      // $executeRaw: the function returns void, which $queryRaw cannot read
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'invoice-number:' + companyId}))`;
+    }
     const last = await db.invoice.findFirst({
       where: { companyId },
       orderBy: { invoiceNumber: 'desc' },
@@ -173,7 +193,20 @@ export class InvoicesService {
     dto: CreateInvoiceDto,
     outerTx?: Prisma.TransactionClient,
   ) {
-    const db: Db = outerTx ?? this.prisma;
+    // The sale is read and checked inside the transaction, under its lock
+    return this.runInTx(outerTx, async (tx) => {
+      await this.lockOrder(tx, companyId, dto.orderId);
+      return this.createFromOrderLocked(companyId, userId, dto, tx);
+    });
+  }
+
+  private async createFromOrderLocked(
+    companyId: string,
+    userId: string,
+    dto: CreateInvoiceDto,
+    outerTx: Prisma.TransactionClient,
+  ) {
+    const db: Db = outerTx;
     // Find order with all data
     const order = await db.order.findFirst({
       where: { id: dto.orderId, companyId },
@@ -338,7 +371,20 @@ export class InvoicesService {
     dto: CreateAdvanceInvoiceDto,
     outerTx?: Prisma.TransactionClient,
   ) {
-    const db: Db = outerTx ?? this.prisma;
+    // The sale is read and checked inside the transaction, under its lock
+    return this.runInTx(outerTx, async (tx) => {
+      await this.lockOrder(tx, companyId, dto.orderId);
+      return this.createAdvanceLocked(companyId, userId, dto, tx);
+    });
+  }
+
+  private async createAdvanceLocked(
+    companyId: string,
+    userId: string,
+    dto: CreateAdvanceInvoiceDto,
+    outerTx: Prisma.TransactionClient,
+  ) {
+    const db: Db = outerTx;
     const order = await db.order.findFirst({
       where: { id: dto.orderId, companyId },
       include: { customer: true },
@@ -456,7 +502,20 @@ export class InvoicesService {
     dto: CreateFinalInvoiceDto,
     outerTx?: Prisma.TransactionClient,
   ) {
-    const db: Db = outerTx ?? this.prisma;
+    // The sale is read and checked inside the transaction, under its lock
+    return this.runInTx(outerTx, async (tx) => {
+      await this.lockOrder(tx, companyId, dto.orderId);
+      return this.createFinalLocked(companyId, userId, dto, tx);
+    });
+  }
+
+  private async createFinalLocked(
+    companyId: string,
+    userId: string,
+    dto: CreateFinalInvoiceDto,
+    outerTx: Prisma.TransactionClient,
+  ) {
+    const db: Db = outerTx;
     const order = await db.order.findFirst({
       where: { id: dto.orderId, companyId },
       include: {
@@ -1054,6 +1113,18 @@ export class InvoicesService {
     };
 
     const created = await this.prisma.$transaction(async (tx) => {
+      await this.lockOrder(tx, companyId, orderId);
+      // A second "correct" of the same invoice waits on the lock and then
+      // finds it already cancelled
+      const current = await tx.invoice.findUnique({
+        where: { id: invoice.id },
+        select: { status: true },
+      });
+      if (!current || current.status === 'CANCELLED') {
+        throw new BadRequestException(
+          ErrorMessages.invoices.cannotCorrectCancelled,
+        );
+      }
       await this.cancelInTx(tx, invoice);
 
       let fresh: { id: string };
