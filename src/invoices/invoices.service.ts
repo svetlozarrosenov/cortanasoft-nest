@@ -13,9 +13,15 @@ import {
   RecordPaymentDto,
   CorrectInvoiceDto,
 } from './dto';
-import { Prisma, InvoiceStatus, InvoiceType, OrderStatus } from '@prisma/client';
+import {
+  Prisma,
+  InvoiceStatus,
+  InvoiceType,
+  OrderStatus,
+} from '@prisma/client';
 import { ErrorMessages } from '../common/constants/error-messages';
 import { PaymentsService } from '../payments/payments.service';
+import { CreatePaymentDto } from '../payments/dto/create-payment.dto';
 import { isCoveringInvoice, orderInvoicesDiffer } from './invoice-order-diff';
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -158,7 +164,9 @@ export class InvoicesService {
         where: { id: billToCustomerId, companyId },
       });
       if (!customer) {
-        throw new NotFoundException(ErrorMessages.invoices.billToCustomerNotFound);
+        throw new NotFoundException(
+          ErrorMessages.invoices.billToCustomerNotFound,
+        );
       }
       const name =
         customer.type === 'COMPANY'
@@ -230,11 +238,17 @@ export class InvoicesService {
       'DELIVERED',
     ];
     if (!allowedStatuses.includes(order.status)) {
-      throw new BadRequestException(ErrorMessages.invoices.canOnlyCreateFromConfirmed);
+      throw new BadRequestException(
+        ErrorMessages.invoices.canOnlyCreateFromConfirmed,
+      );
     }
 
     // Bill-to: клиентът по поръчката или изрично избран друг получател
-    const billTo = await this.resolveBillTo(companyId, order, dto.billToCustomerId);
+    const billTo = await this.resolveBillTo(
+      companyId,
+      order,
+      dto.billToCustomerId,
+    );
 
     // Block REGULAR creation if there are unresolved ADVANCE invoices on this order
     const activeAdvances = await db.invoice.count({
@@ -246,7 +260,9 @@ export class InvoicesService {
       },
     });
     if (activeAdvances > 0) {
-      throw new BadRequestException(ErrorMessages.invoices.cannotMixRegularWithAdvance);
+      throw new BadRequestException(
+        ErrorMessages.invoices.cannotMixRegularWithAdvance,
+      );
     }
 
     // Partial invoicing: compute remainder, validate requested amount
@@ -259,19 +275,26 @@ export class InvoicesService {
     }
 
     const EPSILON = 0.01;
-    const requestedAmount = dto.amount !== undefined ? Number(dto.amount) : remainder;
+    const requestedAmount =
+      dto.amount !== undefined ? Number(dto.amount) : remainder;
 
     if (requestedAmount <= 0) {
-      throw new BadRequestException(ErrorMessages.invoices.invalidInvoiceAmount);
+      throw new BadRequestException(
+        ErrorMessages.invoices.invalidInvoiceAmount,
+      );
     }
     if (requestedAmount > remainder + EPSILON) {
-      throw new BadRequestException(ErrorMessages.invoices.amountExceedsRemainder);
+      throw new BadRequestException(
+        ErrorMessages.invoices.amountExceedsRemainder,
+      );
     }
     // Обикновена фактура за произволна част от сумата няма данъчно събитие
     // (ЗДДС чл. 25): нито доставка, нито получен аванс. Затова REGULAR покрива
     // целия нефактуриран остатък; парите преди доставка минават като ADVANCE.
     if (Math.abs(requestedAmount - remainder) > EPSILON) {
-      throw new BadRequestException(ErrorMessages.invoices.regularMustCoverRemainder);
+      throw new BadRequestException(
+        ErrorMessages.invoices.regularMustCoverRemainder,
+      );
     }
 
     const isFullFirstInvoice =
@@ -284,9 +307,10 @@ export class InvoicesService {
     const partialVatAmount = round2(Number(order.vatAmount) * ratio);
     const partialDiscount = round2(Number(order.discount) * ratio);
     // Effective VAT rate for the synthetic line item (guard /0)
-    const effectiveVatRate = Number(order.subtotal) > 0
-      ? round2((Number(order.vatAmount) / Number(order.subtotal)) * 100)
-      : 0;
+    const effectiveVatRate =
+      Number(order.subtotal) > 0
+        ? round2((Number(order.vatAmount) / Number(order.subtotal)) * 100)
+        : 0;
 
     // Generate number + create in a transaction to prevent duplicates
     return this.runInTx(outerTx, async (tx) => {
@@ -299,9 +323,11 @@ export class InvoicesService {
         Math.min(requestedAmount, orderPaid - alreadyInvoiced),
       );
       const invoiceStatus: InvoiceStatus =
-        invoiceAllocatedPaid >= requestedAmount - EPSILON ? 'PAID'
-        : invoiceAllocatedPaid > 0 ? 'PARTIALLY_PAID'
-        : 'ISSUED';
+        invoiceAllocatedPaid >= requestedAmount - EPSILON
+          ? 'PAID'
+          : invoiceAllocatedPaid > 0
+            ? 'PARTIALLY_PAID'
+            : 'ISSUED';
 
       const items = isFullFirstInvoice
         ? order.items.map((item) => ({
@@ -359,7 +385,10 @@ export class InvoicesService {
   }
 
   // Authoritative VAT rate for an order: derived from order totals (handles mixed VAT)
-  private effectiveVatRateForOrder(order: { subtotal: any; vatAmount: any }): number {
+  private effectiveVatRateForOrder(order: {
+    subtotal: any;
+    vatAmount: any;
+  }): number {
     const subtotal = Number(order.subtotal);
     if (subtotal <= 0) return 0;
     return Math.round((Number(order.vatAmount) / subtotal) * 10000) / 100;
@@ -400,7 +429,9 @@ export class InvoicesService {
       'DELIVERED',
     ];
     if (!allowedStatuses.includes(order.status)) {
-      throw new BadRequestException(ErrorMessages.invoices.canOnlyCreateFromConfirmed);
+      throw new BadRequestException(
+        ErrorMessages.invoices.canOnlyCreateFromConfirmed,
+      );
     }
 
     // Block advance if there are already non-cancelled REGULAR/FINAL invoices
@@ -413,12 +444,16 @@ export class InvoicesService {
       },
     });
     if (conflictingInvoices > 0) {
-      throw new BadRequestException(ErrorMessages.invoices.cannotMixAdvanceWithRegular);
+      throw new BadRequestException(
+        ErrorMessages.invoices.cannotMixAdvanceWithRegular,
+      );
     }
 
     const requestedAmount = Number(dto.amount);
     if (requestedAmount <= 0) {
-      throw new BadRequestException(ErrorMessages.invoices.invalidInvoiceAmount);
+      throw new BadRequestException(
+        ErrorMessages.invoices.invalidInvoiceAmount,
+      );
     }
 
     // Cap by order total minus already-issued advances (non-cancelled)
@@ -431,7 +466,11 @@ export class InvoicesService {
     }
 
     // Bill-to: клиентът по поръчката или изрично избран друг получател
-    const billTo = await this.resolveBillTo(companyId, order, dto.billToCustomerId);
+    const billTo = await this.resolveBillTo(
+      companyId,
+      order,
+      dto.billToCustomerId,
+    );
 
     // Pro-rata split based on order's VAT structure
     const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -464,8 +503,9 @@ export class InvoicesService {
           items: {
             create: [
               {
-                description: dto.itemDescription?.trim()
-                  || `Авансово плащане по поръчка ${order.orderNumber}`,
+                description:
+                  dto.itemDescription?.trim() ||
+                  `Авансово плащане по поръчка ${order.orderNumber}`,
                 quantity: 1,
                 unitPrice: partialSubtotal,
                 vatRate: effectiveVatRate,
@@ -534,7 +574,9 @@ export class InvoicesService {
       'DELIVERED',
     ];
     if (!allowedStatuses.includes(order.status)) {
-      throw new BadRequestException(ErrorMessages.invoices.canOnlyCreateFromConfirmed);
+      throw new BadRequestException(
+        ErrorMessages.invoices.canOnlyCreateFromConfirmed,
+      );
     }
 
     if (Number(order.invoicedAmount) >= Number(order.total) - 0.01) {
@@ -542,7 +584,9 @@ export class InvoicesService {
     }
 
     if (!dto.advanceInvoiceIds || dto.advanceInvoiceIds.length === 0) {
-      throw new BadRequestException(ErrorMessages.invoices.finalRequiresAdvances);
+      throw new BadRequestException(
+        ErrorMessages.invoices.finalRequiresAdvances,
+      );
     }
 
     // Приспадане се брои само в активна окончателна: анулирана (напр. при
@@ -565,7 +609,9 @@ export class InvoicesService {
 
     for (const adv of advances) {
       if (adv.type !== 'ADVANCE') {
-        throw new BadRequestException(ErrorMessages.invoices.notAnAdvanceInvoice);
+        throw new BadRequestException(
+          ErrorMessages.invoices.notAnAdvanceInvoice,
+        );
       }
       if (adv.orderId !== order.id) {
         throw new BadRequestException(ErrorMessages.invoices.advanceNotOnOrder);
@@ -574,7 +620,9 @@ export class InvoicesService {
         throw new BadRequestException(ErrorMessages.invoices.advanceCancelled);
       }
       if (adv.deductedInFinals.length > 0) {
-        throw new BadRequestException(ErrorMessages.invoices.advanceAlreadyDeducted);
+        throw new BadRequestException(
+          ErrorMessages.invoices.advanceAlreadyDeducted,
+        );
       }
     }
 
@@ -583,7 +631,10 @@ export class InvoicesService {
     const orderVat = Number(order.vatAmount);
     const orderDiscount = Number(order.discount);
 
-    const deductionSubtotal = advances.reduce((s, a) => s + Number(a.subtotal), 0);
+    const deductionSubtotal = advances.reduce(
+      (s, a) => s + Number(a.subtotal),
+      0,
+    );
     const deductionVat = advances.reduce((s, a) => s + Number(a.vatAmount), 0);
     const deductionTotal = advances.reduce((s, a) => s + Number(a.total), 0);
 
@@ -593,11 +644,17 @@ export class InvoicesService {
     const finalTotal = round2(orderTotal - deductionTotal);
 
     if (finalTotal < -0.01) {
-      throw new BadRequestException(ErrorMessages.invoices.deductionsExceedOrder);
+      throw new BadRequestException(
+        ErrorMessages.invoices.deductionsExceedOrder,
+      );
     }
 
     // Bill-to: клиентът по поръчката или изрично избран друг получател
-    const billTo = await this.resolveBillTo(companyId, order, dto.billToCustomerId);
+    const billTo = await this.resolveBillTo(
+      companyId,
+      order,
+      dto.billToCustomerId,
+    );
 
     const effectiveVatRate = this.effectiveVatRateForOrder(order);
 
@@ -701,8 +758,16 @@ export class InvoicesService {
   // Сверка с продажбата за всяка фактура в списък (виж invoice-order-diff.ts).
   // Активните покриващи фактури на засегнатите продажби се четат наведнъж.
   private async attachOrderDiff<
-    T extends { orderId: string | null; type: InvoiceType; status: InvoiceStatus },
-  >(db: Db, companyId: string, invoices: T[]): Promise<(T & { differsFromOrder: boolean })[]> {
+    T extends {
+      orderId: string | null;
+      type: InvoiceType;
+      status: InvoiceStatus;
+    },
+  >(
+    db: Db,
+    companyId: string,
+    invoices: T[],
+  ): Promise<(T & { differsFromOrder: boolean })[]> {
     const orderIds = [
       ...new Set(
         invoices
@@ -748,13 +813,18 @@ export class InvoicesService {
     }
     const differs = new Map<string, boolean>();
     for (const order of orders) {
-      differs.set(order.id, orderInvoicesDiffer(order, byOrder.get(order.id) ?? []));
+      differs.set(
+        order.id,
+        orderInvoicesDiffer(order, byOrder.get(order.id) ?? []),
+      );
     }
 
     return invoices.map((i) => ({
       ...i,
       differsFromOrder:
-        !!i.orderId && isCoveringInvoice(i) ? differs.get(i.orderId) ?? false : false,
+        !!i.orderId && isCoveringInvoice(i)
+          ? (differs.get(i.orderId) ?? false)
+          : false,
     }));
   }
 
@@ -774,12 +844,20 @@ export class InvoicesService {
       sortOrder = 'desc',
     } = query;
 
-    const allowedTypes: InvoiceType[] = ['REGULAR', 'PROFORMA', 'ADVANCE', 'FINAL', 'CREDIT_NOTE'];
+    const allowedTypes: InvoiceType[] = [
+      'REGULAR',
+      'PROFORMA',
+      'ADVANCE',
+      'FINAL',
+      'CREDIT_NOTE',
+    ];
     const typesArray = types
-      ? (types
+      ? types
           .split(',')
           .map((t) => t.trim().toUpperCase())
-          .filter((t): t is InvoiceType => allowedTypes.includes(t as InvoiceType)))
+          .filter((t): t is InvoiceType =>
+            allowedTypes.includes(t as InvoiceType),
+          )
       : undefined;
 
     // Синтетични филтри: неплатени (дължат пари) и просрочени (и с минал падеж)
@@ -787,7 +865,10 @@ export class InvoicesService {
       status === 'UNPAID'
         ? { status: { in: ['ISSUED', 'PARTIALLY_PAID'] } }
         : status === 'OVERDUE'
-          ? { status: { in: ['ISSUED', 'PARTIALLY_PAID'] }, dueDate: { lt: new Date() } }
+          ? {
+              status: { in: ['ISSUED', 'PARTIALLY_PAID'] },
+              dueDate: { lt: new Date() },
+            }
           : status
             ? { status }
             : {};
@@ -939,7 +1020,8 @@ export class InvoicesService {
       await this.paymentsService.create(companyId, userId || '', {
         orderId: invoice.orderId,
         amount: dto.amount,
-        method: dto.paymentMethod as any,
+        // Same values; the payments DTO declares its own enum for validation
+        method: dto.paymentMethod as CreatePaymentDto['method'],
       });
       return this.findOne(companyId, id);
     }
@@ -975,7 +1057,9 @@ export class InvoicesService {
       throw new BadRequestException(ErrorMessages.invoices.cannotCancelPaid);
     }
     if (invoice.status === 'PARTIALLY_PAID') {
-      throw new BadRequestException(ErrorMessages.invoices.cannotCancelPartiallyPaid);
+      throw new BadRequestException(
+        ErrorMessages.invoices.cannotCancelPartiallyPaid,
+      );
     }
     if (invoice.status === 'CANCELLED') {
       throw new BadRequestException(ErrorMessages.invoices.alreadyCancelled);
@@ -983,15 +1067,18 @@ export class InvoicesService {
 
     // ADVANCE that's already deducted in a non-cancelled FINAL → block
     if (invoice.type === 'ADVANCE') {
-      const deductionsInActiveFinals = await this.prisma.invoiceAdvanceDeduction.findMany({
-        where: { advanceInvoiceId: invoice.id },
-        include: { finalInvoice: true },
-      });
+      const deductionsInActiveFinals =
+        await this.prisma.invoiceAdvanceDeduction.findMany({
+          where: { advanceInvoiceId: invoice.id },
+          include: { finalInvoice: true },
+        });
       const blockedBy = deductionsInActiveFinals.find(
         (d) => d.finalInvoice.status !== 'CANCELLED',
       );
       if (blockedBy) {
-        throw new BadRequestException(ErrorMessages.invoices.cannotCancelDeductedAdvance);
+        throw new BadRequestException(
+          ErrorMessages.invoices.cannotCancelDeductedAdvance,
+        );
       }
     }
 
