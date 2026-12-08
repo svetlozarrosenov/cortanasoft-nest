@@ -251,6 +251,8 @@ export class CustomersService {
       sortOrder = 'desc',
     } = query;
 
+    const searchWords = (search || '').trim().split(/\s+/).filter(Boolean);
+
     const where: Prisma.CustomerWhereInput = {
       companyId,
       ...(type && { type }),
@@ -260,13 +262,27 @@ export class CustomersService {
       ...(isPartner !== undefined && { isPartner }),
       ...(referredById && { referredById }),
       ...(categoryId && { categoryLinks: { some: { categoryId } } }),
-      // Партньорски акаунт вижда само своя партньорски картон + доведените
-      // от него клиенти. AND, за да не се смеси с OR-а на search.
-      ...(partnerScopeId && {
-        AND: [
-          { OR: [{ id: partnerScopeId }, { referredById: partnerScopeId }] },
-        ],
-      }),
+      // A partner account sees only its own card and the customers it
+      // referred.
+      AND: [
+        ...(partnerScopeId
+          ? [{ OR: [{ id: partnerScopeId }, { referredById: partnerScopeId }] }]
+          : []),
+        // Every word of the search must be found in some field, so
+        // "first last" finds a person whose names sit in two columns.
+        ...searchWords.map((word) => ({
+          OR: [
+            { companyName: { contains: word, mode: 'insensitive' as const } },
+            { firstName: { contains: word, mode: 'insensitive' as const } },
+            { lastName: { contains: word, mode: 'insensitive' as const } },
+            { email: { contains: word, mode: 'insensitive' as const } },
+            { phone: { contains: word, mode: 'insensitive' as const } },
+            { eik: { contains: word, mode: 'insensitive' as const } },
+            // Ключови думи за търсене — „Хепи Варна" намира фирмата зад обекта
+            { searchTerms: { contains: word, mode: 'insensitive' as const } },
+          ],
+        })),
+      ],
       ...(createdFrom || createdTo
         ? {
             createdAt: {
@@ -275,18 +291,6 @@ export class CustomersService {
             },
           }
         : {}),
-      ...(search && {
-        OR: [
-          { companyName: { contains: search, mode: 'insensitive' } },
-          { firstName: { contains: search, mode: 'insensitive' } },
-          { lastName: { contains: search, mode: 'insensitive' } },
-          { email: { contains: search, mode: 'insensitive' } },
-          { phone: { contains: search, mode: 'insensitive' } },
-          { eik: { contains: search, mode: 'insensitive' } },
-          // Ключови думи за търсене — „Хепи Варна" намира фирмата зад обекта
-          { searchTerms: { contains: search, mode: 'insensitive' } },
-        ],
-      }),
     };
 
     // „Последно ползвани" (полетата за избор на клиент): по най-новата от
