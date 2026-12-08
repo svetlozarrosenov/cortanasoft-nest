@@ -2106,6 +2106,7 @@ model Order {
   shipments           Shipment[]
   issuedWarranties    IssuedWarranty[]
   payments            Payment[]
+  serviceOrder        ServiceOrder?        @relation("ServiceOrderSale")
   creditApplication   CreditApplication?
   goodsReceipts       GoodsReceipt[] // директни доставки от доставчик за тази продажба
   fiscalJobs          FiscalJob[]
@@ -4776,6 +4777,11 @@ model ServiceOrder {
   receivedById String?
   receivedBy   User?   @relation("ServiceOrderReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
 
+  // The sale created from this repair. Set = paid repair: the sale moves the
+  // stock and is invoiced. Empty = warranty repair, the repair moves the stock.
+  saleOrderId String? @unique
+  saleOrder   Order?  @relation("ServiceOrderSale", fields: [saleOrderId], references: [id], onDelete: SetNull)
+
   parts                  ServiceOrderPart[]
   attachments            ServiceOrderAttachment[]
   statusHistory          ServiceOrderStatusHistory[]
@@ -4805,6 +4811,12 @@ model ServiceOrderPart {
 
   source   ServicePartSource @default(STOCK)
   quantity Decimal           @db.Decimal(10, 3)
+
+  // Snapshots taken when the line is added: the product sale price and the
+  // acquisition cost (serial, chosen batch, else the product's last cost).
+  // Parts brought by the customer carry zeros.
+  unitPrice Decimal @default(0) @db.Decimal(10, 2)
+  unitCost  Decimal @default(0) @db.Decimal(12, 4)
 
   // Свързване със склад (когато source = STOCK)
   inventoryBatchId  String?

@@ -13,6 +13,7 @@ import {
   UploadedFile,
   UseInterceptors,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
@@ -44,6 +45,7 @@ import {
   RequireView,
   RequireCreate,
   RequireEdit,
+  checkPermission,
 } from '../common/guards/permissions.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 
@@ -122,6 +124,27 @@ export class CompanyServiceOrdersController {
   }
 
   // Качване в R2 (multipart поле `file`, вид на файла в ?kind=)
+  // Paid repair: a draft sale with the repair's parts and services.
+  @Post(':id/sale')
+  @RequireEdit('service', 'orders')
+  createSale(
+    @Param('companyId') companyId: string,
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+  ) {
+    if (
+      !checkPermission(
+        user?.currentRole?.permissions,
+        'erp',
+        'orders',
+        'create',
+      )
+    ) {
+      throw new ForbiddenException('Нямате право да създавате продажби');
+    }
+    return this.orders.createSale(companyId, id, user.id);
+  }
+
   @Post(':id/attachments')
   @RequireEdit('service', 'orders')
   @UseInterceptors(FileInterceptor('file'))

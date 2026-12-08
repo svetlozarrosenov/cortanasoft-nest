@@ -10,6 +10,7 @@ import { ServiceStockService } from './service-stock.service';
 import { CompanyServiceOrdersController } from './company-service-orders.controller';
 import { CompanyServiceAssetsController } from './company-service-assets.controller';
 import { UploadsModule } from '../uploads/uploads.module';
+import { OrdersModule } from '../orders/orders.module';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { UploadsModule } from '../uploads/uploads.module';
     AcceptanceProtocolsModule,
     AscertainmentProtocolsModule,
     UploadsModule,
+    OrdersModule,
   ],
   controllers: [CompanyServiceOrdersController, CompanyServiceAssetsController],
   providers: [

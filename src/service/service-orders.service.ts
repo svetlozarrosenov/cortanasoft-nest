@@ -8,9 +8,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ErrorMessages } from '../common/constants/error-messages';
 import { ServiceNumberingService } from './service-numbering.service';
 import { ServiceStockService } from './service-stock.service';
+import { ServiceAssetsService } from './service-assets.service';
 import { UploadsService } from '../uploads/uploads.service';
 import { decodeUploadedFileName } from '../common/utils/upload-filename';
 import { assertOwned } from '../common/utils/assert-owned';
+import { OrdersService } from '../orders/orders.service';
 import {
   CreateServiceOrderDto,
   UpdateServiceOrderDto,
@@ -38,6 +40,10 @@ const ORDER_INCLUDE = {
   },
   parts: {
     include: { product: true, inventoryBatch: true, inventorySerial: true },
+    orderBy: { createdAt: 'asc' },
+  },
+  saleOrder: {
+    select: { id: true, orderNumber: true, status: true, total: true },
   },
   attachments: {
     include: {
@@ -56,6 +62,19 @@ const ORDER_INCLUDE = {
 // се смени към всеки, историята пази промените):
 // NEW → DIAGNOSING → AWAITING_PARTS → IN_REPAIR → READY → DELIVERED
 
+type SaleLinked = {
+  saleOrder: { orderNumber: string; status: string } | null;
+};
+
+// A cancelled or returned sale gave the stock back, so it no longer counts.
+function hasActiveSale(order: SaleLinked): boolean {
+  return (
+    !!order.saleOrder &&
+    order.saleOrder.status !== 'CANCELLED' &&
+    order.saleOrder.status !== 'RETURNED'
+  );
+}
+
 @Injectable()
 export class ServiceOrdersService {
   constructor(
@@ -63,6 +82,8 @@ export class ServiceOrdersService {
     private numbering: ServiceNumberingService,
     private stock: ServiceStockService,
     private uploads: UploadsService,
+    private ordersService: OrdersService,
+    private assets: ServiceAssetsService,
   ) {}
 
   // ==================== CRUD ====================
@@ -80,11 +101,18 @@ export class ServiceOrdersService {
         throw new NotFoundException(ErrorMessages.customers.notFound);
       }
 
-      if (dto.assetId) {
+      let assetId = dto.assetId;
+      if (assetId) {
         const asset = await tx.serviceAsset.findFirst({
-          where: { id: dto.assetId, companyId },
+          where: { id: assetId, companyId },
         });
         if (!asset) throw new NotFoundException('Артикулът не е намерен');
+      } else if (dto.inventorySerialId) {
+        const asset = await this.assets.createFromSale(tx, companyId, {
+          inventorySerialId: dto.inventorySerialId,
+          customerId: dto.customerId,
+        });
+        assetId = asset?.id;
       }
 
       await this.assertTechnician(companyId, dto.technicianId, tx);
@@ -93,7 +121,7 @@ export class ServiceOrdersService {
       const warrantyEndAt = await this.resolveWarrantyEndAt(
         tx,
         companyId,
-        dto.assetId,
+        assetId,
       );
 
       const orderNumber =
@@ -113,7 +141,7 @@ export class ServiceOrdersService {
           declaredFault: dto.declaredFault,
           internalNotes: dto.internalNotes,
           customerId: dto.customerId,
-          assetId: dto.assetId,
+          assetId,
           technicianId: dto.technicianId,
           receivedById: userId,
         },
@@ -280,7 +308,10 @@ export class ServiceOrdersService {
         // double-deduct BATCH inventory.
         if (!order.deliveredAt) {
           data.deliveredAt = now;
-          await this.stock.deductPartsForOrder(tx, id, companyId);
+          // A paid repair has a sale, and the sale moves the stock.
+          if (!hasActiveSale(order)) {
+            await this.stock.deductPartsForOrder(tx, id, companyId);
+          }
         }
       }
 
@@ -314,11 +345,22 @@ export class ServiceOrdersService {
     }
   }
 
+  // Once the repair has a sale, the lines live there: changing them here
+  // would leave the sale and the stock out of step.
+  private assertNoActiveSale(order: SaleLinked) {
+    if (hasActiveSale(order)) {
+      throw new BadRequestException(
+        `Заявката има продажба ${order.saleOrder?.orderNumber}. Промените по частите и услугите се правят в нея.`,
+      );
+    }
+  }
+
   // ==================== Parts ====================
 
   async addPart(companyId: string, id: string, dto: AddServicePartDto) {
     const order = await this.findOne(companyId, id);
     this.assertEditable(order);
+    this.assertNoActiveSale(order);
 
     const product = await this.prisma.product.findFirst({
       where: { id: dto.productId, companyId },
@@ -348,12 +390,21 @@ export class ServiceOrdersService {
       }
     }
 
+    const source = dto.source || ServicePartSource.STOCK;
+    // The customer's own part costs us nothing and is not charged.
+    const fromStock = source === ServicePartSource.STOCK;
+    const unitCost = fromStock
+      ? await this.resolveUnitCost(companyId, product, dto)
+      : 0;
+
     await this.prisma.serviceOrderPart.create({
       data: {
         serviceOrderId: order.id,
         productId: dto.productId,
-        source: dto.source || ServicePartSource.STOCK,
+        source,
         quantity: dto.quantity,
+        unitPrice: fromStock ? (dto.unitPrice ?? product.salePrice) : 0,
+        unitCost,
         inventoryBatchId: dto.inventoryBatchId,
         inventorySerialId: dto.inventorySerialId,
       },
@@ -364,6 +415,7 @@ export class ServiceOrdersService {
   async removePart(companyId: string, id: string, partId: string) {
     const order = await this.findOne(companyId, id);
     this.assertEditable(order);
+    this.assertNoActiveSale(order);
     const part = await this.prisma.serviceOrderPart.findUnique({
       where: { id: partId },
     });
@@ -371,6 +423,119 @@ export class ServiceOrdersService {
       throw new NotFoundException('Резервната част не е намерена');
     }
     await this.prisma.serviceOrderPart.delete({ where: { id: partId } });
+    return this.findOne(companyId, id);
+  }
+
+  /**
+   * Acquisition cost of one unit at the moment the line is added: the serial,
+   * the chosen batch, otherwise the batches the stock will be taken from
+   * (oldest first, as on hand-over). With no stock or stock received at zero,
+   * and for services, the product's last known cost.
+   */
+  private async resolveUnitCost(
+    companyId: string,
+    product: {
+      id: string;
+      type: string;
+      purchasePrice: Prisma.Decimal | null;
+      lastLandedCost: Prisma.Decimal | null;
+    },
+    dto: AddServicePartDto,
+  ): Promise<number> {
+    const fallback = Number(
+      product.lastLandedCost ?? product.purchasePrice ?? 0,
+    );
+    if (product.type === 'SERVICE') return Number(product.purchasePrice ?? 0);
+
+    if (dto.inventorySerialId) {
+      const serial = await this.prisma.inventorySerial.findFirst({
+        where: { id: dto.inventorySerialId, companyId },
+        select: { unitCost: true },
+      });
+      return Number(serial?.unitCost) || fallback;
+    }
+    if (dto.inventoryBatchId) {
+      const batch = await this.prisma.inventoryBatch.findFirst({
+        where: { id: dto.inventoryBatchId, companyId },
+        select: { unitCost: true },
+      });
+      return Number(batch?.unitCost) || fallback;
+    }
+
+    const batches = await this.prisma.inventoryBatch.findMany({
+      where: { companyId, productId: product.id, quantity: { gt: 0 } },
+      orderBy: { createdAt: 'asc' },
+      select: { quantity: true, unitCost: true },
+    });
+    let remaining = dto.quantity;
+    let taken = 0;
+    let costSum = 0;
+    for (const batch of batches) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, Number(batch.quantity));
+      costSum += take * Number(batch.unitCost);
+      taken += take;
+      remaining -= take;
+    }
+    // Stock received without a price says nothing about the cost
+    if (taken <= 0 || costSum <= 0) return fallback;
+    return Math.round((costSum / taken) * 10000) / 10000;
+  }
+
+  // ==================== Sale ====================
+
+  /**
+   * Paid repair: creates a draft sale with the repair's own parts and
+   * services at the prices recorded here. From then on the sale moves the
+   * stock (on confirmation) and is what gets invoiced and paid.
+   */
+  async createSale(companyId: string, id: string, userId: string) {
+    const order = await this.findOne(companyId, id);
+    if (order.status === 'CANCELED') {
+      throw new BadRequestException('Заявката е отказана');
+    }
+    if (hasActiveSale(order)) {
+      throw new BadRequestException(
+        `Заявката вече има продажба ${order.saleOrder?.orderNumber}`,
+      );
+    }
+    // The parts already left the warehouse with the repair; a sale would
+    // take them out a second time.
+    if (order.deliveredAt) {
+      throw new BadRequestException(
+        'Заявката е предадена и частите са изписани. Продажба се създава преди предаването.',
+      );
+    }
+    const lines = order.parts.filter((p) => p.source === 'STOCK');
+    if (lines.length === 0) {
+      throw new BadRequestException(
+        'Добавете поне една част или услуга, преди да създадете продажба',
+      );
+    }
+
+    const c = order.customer;
+    const customerName =
+      c.companyName || `${c.firstName || ''} ${c.lastName || ''}`.trim() || '—';
+
+    const sale = await this.ordersService.create(companyId, userId, {
+      customerId: c.id,
+      customerName,
+      customerEmail: c.email || undefined,
+      customerPhone: c.phone || undefined,
+      notes: `Сервизна заявка ${order.orderNumber}`,
+      items: lines.map((p) => ({
+        productId: p.productId,
+        quantity: Number(p.quantity),
+        unitPrice: Number(p.unitPrice),
+        inventoryBatchId: p.inventoryBatchId || undefined,
+        inventorySerialId: p.inventorySerialId || undefined,
+      })),
+    });
+
+    await this.prisma.serviceOrder.update({
+      where: { id: order.id },
+      data: { saleOrderId: sale.id },
+    });
     return this.findOne(companyId, id);
   }
 

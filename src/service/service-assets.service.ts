@@ -316,86 +316,90 @@ export class ServiceAssetsService {
     };
   }
 
+  /**
+   * Registers a sold serial number as the customer's item. Runs inside the
+   * caller's transaction: the item is created together with the service
+   * order that receives it, never on its own.
+   */
   async createFromSale(
+    tx: Prisma.TransactionClient,
     companyId: string,
     dto: { inventorySerialId: string; customerId?: string },
   ) {
-    return this.prisma.$transaction(async (tx) => {
-      const serial = await tx.inventorySerial.findFirst({
-        where: { id: dto.inventorySerialId, companyId },
-        include: { product: true },
-      });
-      if (!serial) {
-        throw new NotFoundException('Серийният номер не е намерен');
-      }
+    const serial = await tx.inventorySerial.findFirst({
+      where: { id: dto.inventorySerialId, companyId },
+      include: { product: true },
+    });
+    if (!serial) {
+      throw new NotFoundException('Серийният номер не е намерен');
+    }
 
-      const orderItem = await tx.orderItem.findFirst({
-        where: {
-          inventorySerialId: serial.id,
-          order: {
-            companyId,
-            status: { notIn: ['DRAFT', 'CANCELLED'] },
-          },
-        },
-        orderBy: { order: { orderDate: 'desc' } },
-        include: { order: true },
-      });
-
-      const resolvedCustomerId = dto.customerId || orderItem?.order.customerId;
-      if (!resolvedCustomerId) {
-        throw new NotFoundException(
-          'Не може да се определи клиент за този артикул',
-        );
-      }
-
-      const customer = await tx.customer.findFirst({
-        where: { id: resolvedCustomerId, companyId },
-      });
-      if (!customer) {
-        throw new NotFoundException(ErrorMessages.customers.notFound);
-      }
-
-      const existing = await tx.serviceAsset.findFirst({
-        where: {
+    const orderItem = await tx.orderItem.findFirst({
+      where: {
+        inventorySerialId: serial.id,
+        order: {
           companyId,
-          serialNumber: serial.serialNumber,
-          customerId: resolvedCustomerId,
+          status: { notIn: ['DRAFT', 'CANCELLED'] },
         },
-      });
-      if (existing) {
-        return tx.serviceAsset.findUnique({
-          where: { id: existing.id },
-          include: ASSET_INCLUDE,
-        });
-      }
+      },
+      orderBy: { order: { orderDate: 'desc' } },
+      include: { order: true },
+    });
 
-      const warranty = await tx.issuedWarranty.findFirst({
-        where: {
-          companyId,
-          serialNumber: serial.serialNumber,
-          productId: serial.productId,
-          status: 'ACTIVE',
-          endDate: { gte: new Date() },
-        },
-        orderBy: { endDate: 'desc' },
-      });
+    const resolvedCustomerId = dto.customerId || orderItem?.order.customerId;
+    if (!resolvedCustomerId) {
+      throw new NotFoundException(
+        'Не може да се определи клиент за този артикул',
+      );
+    }
 
-      const assetNumber = await this.numbering.next('asset', companyId, tx);
+    const customer = await tx.customer.findFirst({
+      where: { id: resolvedCustomerId, companyId },
+    });
+    if (!customer) {
+      throw new NotFoundException(ErrorMessages.customers.notFound);
+    }
 
-      return tx.serviceAsset.create({
-        data: {
-          companyId,
-          assetNumber,
-          name: serial.product.name,
-          serialNumber: serial.serialNumber,
-          purchaseDate: orderItem?.order.orderDate || null,
-          status: 'ACTIVE',
-          customerId: resolvedCustomerId,
-          productId: serial.productId,
-          warrantyId: warranty?.id,
-        },
+    const existing = await tx.serviceAsset.findFirst({
+      where: {
+        companyId,
+        serialNumber: serial.serialNumber,
+        customerId: resolvedCustomerId,
+      },
+    });
+    if (existing) {
+      return tx.serviceAsset.findUnique({
+        where: { id: existing.id },
         include: ASSET_INCLUDE,
       });
+    }
+
+    const warranty = await tx.issuedWarranty.findFirst({
+      where: {
+        companyId,
+        serialNumber: serial.serialNumber,
+        productId: serial.productId,
+        status: 'ACTIVE',
+        endDate: { gte: new Date() },
+      },
+      orderBy: { endDate: 'desc' },
+    });
+
+    const assetNumber = await this.numbering.next('asset', companyId, tx);
+
+    return tx.serviceAsset.create({
+      data: {
+        companyId,
+        assetNumber,
+        name: serial.product.name,
+        serialNumber: serial.serialNumber,
+        purchaseDate: orderItem?.order.orderDate || null,
+        status: 'ACTIVE',
+        customerId: resolvedCustomerId,
+        productId: serial.productId,
+        warrantyId: warranty?.id,
+      },
+      include: ASSET_INCLUDE,
     });
   }
 }

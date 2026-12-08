@@ -58,15 +58,6 @@ export class CompanyServiceAssetsController {
     return this.assets.pick(companyId, query);
   }
 
-  @Post('from-sale')
-  @RequireCreate('service', 'assets')
-  createFromSale(
-    @Param('companyId') companyId: string,
-    @Body() dto: { inventorySerialId: string; customerId?: string },
-  ) {
-    return this.assets.createFromSale(companyId, dto);
-  }
-
   @Patch(':id')
   @RequireEdit('service', 'assets')
   update(

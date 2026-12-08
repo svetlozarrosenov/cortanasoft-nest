@@ -44,6 +44,12 @@ export class CreateServiceOrderDto {
   @IsOptional()
   assetId?: string;
 
+  // A sold serial number that is not registered as an item yet: the item is
+  // created together with the order. Ignored when assetId is given.
+  @IsString()
+  @IsOptional()
+  inventorySerialId?: string;
+
   @IsString()
   @IsOptional()
   technicianId?: string;
