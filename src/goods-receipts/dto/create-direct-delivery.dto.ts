@@ -113,6 +113,11 @@ export class UpdateDirectDeliveryDto {
   @IsOptional()
   expectedShipDate?: string | null;
 
+  // Planned date for paying the supplier (planning)
+  @IsDateString()
+  @IsOptional()
+  expectedPaymentDate?: string | null;
+
   @IsString()
   @IsOptional()
   invoiceNumber?: string | null;

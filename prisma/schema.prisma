@@ -1495,6 +1495,9 @@ model GoodsReceipt {
   sentToSupplierAt DateTime?
   // Очаквана дата на товарене при доставчика (планиране; за всички доставки).
   expectedShipDate DateTime?
+  // Planned date for paying the supplier (planning only; does not change the
+  // payment status). Shown only to roles that have the column.
+  expectedPaymentDate DateTime?
 
   createdById String?
   createdBy   User?   @relation("GoodsReceiptCreator", fields: [createdById], references: [id], onDelete: SetNull)
@@ -1507,6 +1510,7 @@ model GoodsReceipt {
   @@unique([companyId, receiptNumber])
   @@index([companyId, status])
   @@index([companyId, expectedShipDate])
+  @@index([companyId, expectedPaymentDate])
   @@index([orderId])
   @@map("goods_receipts")
 }

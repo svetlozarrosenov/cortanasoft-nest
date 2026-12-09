@@ -106,6 +106,11 @@ export class CreateGoodsReceiptDto {
   @IsOptional()
   expectedShipDate?: string;
 
+  // Planned date for paying the supplier (planning)
+  @IsDateString()
+  @IsOptional()
+  expectedPaymentDate?: string;
+
   @IsString()
   @IsNotEmpty()
   locationId: string;

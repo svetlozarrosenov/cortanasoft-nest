@@ -348,6 +348,11 @@ export class DirectDeliveriesService {
           ...(dto.expectedShipDate !== undefined && {
             expectedShipDate: dto.expectedShipDate ? new Date(dto.expectedShipDate) : null,
           }),
+          ...(dto.expectedPaymentDate !== undefined && {
+            expectedPaymentDate: dto.expectedPaymentDate
+              ? new Date(dto.expectedPaymentDate)
+              : null,
+          }),
           ...(dto.invoiceNumber !== undefined && { invoiceNumber: dto.invoiceNumber || null }),
           ...(dto.invoiceDate !== undefined && {
             invoiceDate: dto.invoiceDate ? new Date(dto.invoiceDate) : null,

@@ -142,6 +142,9 @@ export class GoodsReceiptsService {
       expectedShipDate: dto.expectedShipDate
         ? new Date(dto.expectedShipDate)
         : undefined,
+      expectedPaymentDate: dto.expectedPaymentDate
+        ? new Date(dto.expectedPaymentDate)
+        : undefined,
       reverseChargeVat: !!dto.reverseChargeVat,
       items: {
         create: dto.items.map((item) => ({
@@ -482,8 +485,8 @@ export class GoodsReceiptsService {
         },
         // Очакваната дата може да е празна — празните винаги накрая
         orderBy:
-          sortBy === 'expectedShipDate'
-            ? { expectedShipDate: { sort: sortOrder, nulls: 'last' } }
+          sortBy === 'expectedShipDate' || sortBy === 'expectedPaymentDate'
+            ? { [sortBy]: { sort: sortOrder, nulls: 'last' } }
             : { [sortBy]: sortOrder },
         skip: (page - 1) * limit,
         take: limit,
@@ -657,6 +660,11 @@ export class GoodsReceiptsService {
           ...(dto.expectedShipDate !== undefined && {
             expectedShipDate: dto.expectedShipDate
               ? new Date(dto.expectedShipDate)
+              : null,
+          }),
+          ...(dto.expectedPaymentDate !== undefined && {
+            expectedPaymentDate: dto.expectedPaymentDate
+              ? new Date(dto.expectedPaymentDate)
               : null,
           }),
           ...(dto.locationId && { locationId: dto.locationId }),

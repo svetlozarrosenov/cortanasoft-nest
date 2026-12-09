@@ -538,6 +538,13 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
                 labelKey: 'modules.erp.expectedShipDate',
                 optIn: true,
               },
+              // Column AND form field "Expected payment date" (support ticket
+              // #7): when the supplier is planned to be paid. Opt-in per role.
+              {
+                key: 'expectedPaymentDate',
+                labelKey: 'modules.erp.expectedPaymentDate',
+                optIn: true,
+              },
               { key: 'status', labelKey: 'common.status' },
             ],
           },
