@@ -1309,6 +1309,11 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         labelKey: 'modules.admin.seo.title',
         actions: ['view', 'edit'],
       },
+      {
+        key: 'sessionReplay',
+        labelKey: 'modules.admin.sessionReplay.title',
+        actions: ['view', 'edit'],
+      },
     ],
   },
   {

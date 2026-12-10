@@ -166,6 +166,23 @@ const targets: Target[] = [
         data: { accessTokenEncrypted },
       }),
   },
+  {
+    label: 'SessionReplayConfig.secretEncrypted',
+    column: 'secretEncrypted',
+    mode: 'encrypted',
+    rows: async () =>
+      (
+        await prisma.sessionReplayConfig.findMany({
+          where: { secretEncrypted: { not: null } },
+          select: { id: true, secretEncrypted: true },
+        })
+      ).map(pick('secretEncrypted')),
+    write: (id, secretEncrypted) =>
+      prisma.sessionReplayConfig.update({
+        where: { id },
+        data: { secretEncrypted },
+      }),
+  },
 ];
 
 async function main() {

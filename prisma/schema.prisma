@@ -4618,6 +4618,21 @@ model MetaPixelConfig {
   @@map("meta_pixel_config")
 }
 
+// Session replay: settings of the recording service that keeps recordings of
+// visits to the public site. One row for the whole platform (the public site
+// belongs to the platform owner), so there is no companyId.
+model SessionReplayConfig {
+  id              String   @id @default(cuid())
+  isActive        Boolean  @default(false)
+  baseUrl         String // Address of the recording service
+  siteKey         String // sr_<hex>, issued by the recording service; public
+  secretEncrypted String?  @db.Text // AES-256-GCM; sent with every recording
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("session_replay_config")
+}
+
 // Лог на всяко събитие от публичния сайт (PageView, Lead, Contact, …) — само
 // за НЕ-логнати посетители. Платформено (пикселът е на СВ Софт), без companyId.
 // `fbp` (_fbp бисквитката) е стабилният идентификатор на браузъра: по него се

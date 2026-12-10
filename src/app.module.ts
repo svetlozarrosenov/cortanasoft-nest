@@ -70,6 +70,7 @@ import { PaymentsModule } from './payments/payments.module';
 import { AccountantModule } from './accountant/accountant.module';
 import { AnalyticsGoogleModule } from './analytics-google/analytics-google.module';
 import { MetaPixelModule } from './meta-pixel/meta-pixel.module';
+import { SessionReplayModule } from './session-replay/session-replay.module';
 import { ServiceModule } from './service/service.module';
 import { EmployeeRecordsModule } from './employee-records/employee-records.module';
 import { ContractsModule } from './contracts/contracts.module';
@@ -168,6 +169,7 @@ import { HealthModule } from './health/health.module';
     AccountantModule,
     AnalyticsGoogleModule,
     MetaPixelModule,
+    SessionReplayModule,
     ServiceModule,
     EmployeeRecordsModule,
     ContractsModule,
