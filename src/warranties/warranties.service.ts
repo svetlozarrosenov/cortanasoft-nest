@@ -28,6 +28,7 @@ export class WarrantiesService {
         durationUnit: dto.durationUnit || 'MONTHS',
         description: dto.description,
         isActive: dto.isActive ?? true,
+        showCustomerSignature: dto.showCustomerSignature ?? true,
         companyId,
         createdById: userId,
       },
@@ -111,6 +112,9 @@ export class WarrantiesService {
         ...(dto.durationUnit !== undefined && { durationUnit: dto.durationUnit }),
         ...(dto.description !== undefined && { description: dto.description }),
         ...(dto.isActive !== undefined && { isActive: dto.isActive }),
+        ...(dto.showCustomerSignature !== undefined && {
+          showCustomerSignature: dto.showCustomerSignature,
+        }),
       },
       include: {
         createdBy: USER_SELECT,

@@ -4436,6 +4436,8 @@ model WarrantyTemplate {
   durationUnit WarrantyDurationUnit @default(MONTHS)
   description  String?              @db.Text // Условия (rich text HTML)
   isActive     Boolean              @default(true)
+  // Whether the printed warranty card has a signature line for the customer
+  showCustomerSignature Boolean @default(true)
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
 

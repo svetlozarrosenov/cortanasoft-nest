@@ -33,4 +33,8 @@ export class CreateWarrantyTemplateDto {
   @IsBoolean()
   @IsOptional()
   isActive?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  showCustomerSignature?: boolean;
 }
