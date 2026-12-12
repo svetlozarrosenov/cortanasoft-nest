@@ -115,7 +115,12 @@ export class ExpensesController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const { data } = await this.expensesService.findAll(companyId, { ...query, page: 1, limit: 100000 } as any);
+    const rows = data.map((e) => ({
+      ...e,
+      documentNumber: e.invoiceNumber || e.receiptNumber || '',
+    }));
     const columns = [
+      { header: 'Document No.', key: 'documentNumber', width: 18 },
       { header: 'Description', key: 'description', width: 30 },
       { header: 'Category', key: 'category', width: 20 },
       { header: 'Amount', key: 'amount', width: 15 },
@@ -125,7 +130,7 @@ export class ExpensesController {
       { header: 'Payment Method', key: 'paymentMethod', width: 18 },
       { header: 'Status', key: 'status', width: 15 },
     ];
-    const buffer = await this.exportService.generateFile(columns, data, format, 'Expenses');
+    const buffer = await this.exportService.generateFile(columns, rows, format, 'Expenses');
     const ext = format === 'csv' ? 'csv' : 'xlsx';
     res.set({
       'Content-Type': format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

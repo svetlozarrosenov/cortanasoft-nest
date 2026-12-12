@@ -80,6 +80,7 @@ export class EmployeeAdvancesController {
     };
     const rows = ledger.rows.map((r) => ({
       date: r.date,
+      documentNumber: r.expense?.documentNumber ?? '',
       kind: kindLabel[r.kind],
       description:
         r.kind === 'EXPENSE'
@@ -95,6 +96,7 @@ export class EmployeeAdvancesController {
     }));
     const columns = [
       { header: 'Дата', key: 'date', width: 12 },
+      { header: 'Документ №', key: 'documentNumber', width: 16 },
       { header: 'Движение', key: 'kind', width: 12 },
       { header: 'Описание', key: 'description', width: 40 },
       { header: 'Сума', key: 'amount', width: 12 },

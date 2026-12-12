@@ -243,6 +243,23 @@ describe('expenses list columns', () => {
     expect(columns).toEqual(expect.arrayContaining(stored));
     expect(columns).toEqual(expect.arrayContaining(['dueDate', 'paidAt']));
     expect(new Set(columns).size).toBe(columns.length);
+    // The document number is not added to a role saved before it existed
+    expect(columns).not.toContain('documentNumber');
+  });
+
+  it('a new role has the document number ticked by default', () => {
+    const role: any = {
+      modules: {
+        erp: {
+          enabled: true,
+          pages: { expenses: { enabled: true, actions: { view: true } } },
+        },
+      },
+    };
+    const columns =
+      normalizePermissions(role).modules.erp.pages.expenses.tables!
+        .expensesList.columns;
+    expect(columns).toContain('documentNumber');
   });
 });
 

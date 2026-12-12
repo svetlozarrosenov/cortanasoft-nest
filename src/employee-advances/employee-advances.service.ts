@@ -40,6 +40,8 @@ export interface LedgerRow {
   expense: {
     id: string;
     description: string;
+    // Number of the supplier's document: the invoice, else the receipt
+    documentNumber: string | null;
     category: string;
     status: string;
     site: { id: string; name: string } | null;
@@ -262,6 +264,8 @@ export class EmployeeAdvancesService {
         select: {
           id: true,
           description: true,
+          invoiceNumber: true,
+          receiptNumber: true,
           category: true,
           status: true,
           totalAmount: true,
@@ -306,6 +310,7 @@ export class EmployeeAdvancesService {
           expense: {
             id: e.id,
             description: e.description,
+            documentNumber: e.invoiceNumber || e.receiptNumber || null,
             category: e.category,
             status: e.status,
             site: e.site,

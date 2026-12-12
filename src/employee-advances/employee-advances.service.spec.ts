@@ -188,6 +188,29 @@ describe('EmployeeAdvancesService', () => {
       const res = await service.ledger('c1', 'u1', {});
       expect(res.rows[1].amount).toBe(-195.58);
     });
+
+    it('gives the document number: the invoice, else the receipt', async () => {
+      const base = {
+        description: 'x',
+        category: 'OTHER',
+        status: 'PAID',
+        totalAmount: 10,
+        exchangeRate: 1,
+        expenseDate: d('2026-10-03'),
+        createdAt: d('2026-10-03'),
+        site: null,
+      };
+      mockPrisma.expense.findMany.mockResolvedValue([
+        { ...base, id: 'e1', invoiceNumber: '0800613505', receiptNumber: '77' },
+        { ...base, id: 'e2', invoiceNumber: null, receiptNumber: '77' },
+        { ...base, id: 'e3', invoiceNumber: null, receiptNumber: null },
+      ]);
+      const res = await service.ledger('c1', 'u1', {});
+      const numbers = res.rows
+        .filter((r) => r.kind === 'EXPENSE')
+        .map((r) => r.expense?.documentNumber);
+      expect(numbers).toEqual(['0800613505', '77', null]);
+    });
   });
 
   describe('summary', () => {

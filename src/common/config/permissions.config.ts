@@ -7,6 +7,9 @@ export interface ColumnPermission {
   // Колона, която се дава само изрично от редактора на ролите: не се добавя
   // автоматично към стари роли при нормализация и не е отметната по подразбиране.
   optIn?: boolean;
+  // Column that is ticked by default in a new role, but is NOT added to roles
+  // saved before it existed: those get it from the roles editor.
+  newRolesOnly?: boolean;
 }
 
 export interface TablePermission {
@@ -359,6 +362,14 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
               { key: 'date', labelKey: 'modules.erp.expenseDate' },
               { key: 'dueDate', labelKey: 'modules.erp.expenseDueDate' },
               { key: 'paidAt', labelKey: 'modules.erp.expensePaidAt' },
+              // Number of the supplier's document: the invoice, else the
+              // receipt (support ticket #53). On by default in new roles;
+              // existing roles get it from the roles editor.
+              {
+                key: 'documentNumber',
+                labelKey: 'modules.erp.expenseDocumentNumber',
+                newRolesOnly: true,
+              },
               { key: 'status', labelKey: 'common.status' },
             ],
           },
@@ -1454,7 +1465,7 @@ export function normalizePermissions(
             // за да не "изчезват" нови UI колони при стари роли.
             const stored = pg.tables[table.key].columns || [];
             const missing = table.columns
-              .filter((col) => !col.optIn)
+              .filter((col) => !col.optIn && !col.newRolesOnly)
               .map((col) => col.key)
               .filter((key) => !stored.includes(key));
             if (missing.length > 0) {
