@@ -19,6 +19,12 @@ export class AddServicePartDto {
   @IsOptional()
   unitPrice?: number;
 
+  // Warehouse to take the part from; needed only when the product is in
+  // stock in more than one. A chosen serial or batch decides it by itself.
+  @IsString()
+  @IsOptional()
+  locationId?: string;
+
   @IsString()
   @IsOptional()
   inventoryBatchId?: string;

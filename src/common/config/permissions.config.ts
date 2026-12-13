@@ -1062,11 +1062,6 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         labelKey: 'modules.service.assets',
         actions: ['view', 'create', 'edit', 'delete'],
       },
-      {
-        key: 'calendar',
-        labelKey: 'modules.service.calendar',
-        actions: ['view'],
-      },
     ],
   },
   {

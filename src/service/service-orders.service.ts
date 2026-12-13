@@ -39,7 +39,12 @@ const ORDER_INCLUDE = {
     select: { id: true, firstName: true, lastName: true },
   },
   parts: {
-    include: { product: true, inventoryBatch: true, inventorySerial: true },
+    include: {
+      product: true,
+      inventoryBatch: true,
+      inventorySerial: true,
+      location: { select: { id: true, name: true } },
+    },
     orderBy: { createdAt: 'asc' },
   },
   saleOrder: {
@@ -303,12 +308,12 @@ export class ServiceOrdersService {
         data.completedAt = now;
       }
       if (dto.status === 'DELIVERED') {
-        // Only set deliveredAt and deduct stock the FIRST time we enter DELIVERED —
-        // otherwise re-DELIVERING (e.g. after a bounce back to IN_REPAIR) would
-        // double-deduct BATCH inventory.
+        // Parts leave the warehouse when they are added. What is left for
+        // hand-over are parts added before that rule; a sale created from
+        // such a request carries them as ordinary lines and moves the stock
+        // itself. Only the first time we enter DELIVERED.
         if (!order.deliveredAt) {
           data.deliveredAt = now;
-          // A paid repair has a sale, and the sale moves the stock.
           if (!hasActiveSale(order)) {
             await this.stock.deductPartsForOrder(tx, id, companyId);
           }
@@ -393,21 +398,31 @@ export class ServiceOrdersService {
     const source = dto.source || ServicePartSource.STOCK;
     // The customer's own part costs us nothing and is not charged.
     const fromStock = source === ServicePartSource.STOCK;
+    const locationId =
+      fromStock && product.type !== 'SERVICE'
+        ? await this.resolvePartLocation(companyId, product, dto)
+        : null;
     const unitCost = fromStock
-      ? await this.resolveUnitCost(companyId, product, dto)
+      ? await this.resolveUnitCost(companyId, product, dto, locationId)
       : 0;
 
-    await this.prisma.serviceOrderPart.create({
-      data: {
-        serviceOrderId: order.id,
-        productId: dto.productId,
-        source,
-        quantity: dto.quantity,
-        unitPrice: fromStock ? (dto.unitPrice ?? product.salePrice) : 0,
-        unitCost,
-        inventoryBatchId: dto.inventoryBatchId,
-        inventorySerialId: dto.inventorySerialId,
-      },
+    // The part leaves the warehouse the moment it goes into the repair; not
+    // enough stock rejects the line.
+    await this.prisma.$transaction(async (tx) => {
+      const part = await tx.serviceOrderPart.create({
+        data: {
+          serviceOrderId: order.id,
+          productId: dto.productId,
+          source,
+          quantity: dto.quantity,
+          unitPrice: fromStock ? (dto.unitPrice ?? product.salePrice) : 0,
+          unitCost,
+          inventoryBatchId: dto.inventoryBatchId,
+          inventorySerialId: dto.inventorySerialId,
+          locationId,
+        },
+      });
+      await this.stock.deductPart(tx, part, product, companyId);
     });
     return this.findOne(companyId, id);
   }
@@ -422,8 +437,56 @@ export class ServiceOrdersService {
     if (!part || part.serviceOrderId !== order.id) {
       throw new NotFoundException('Резервната част не е намерена');
     }
-    await this.prisma.serviceOrderPart.delete({ where: { id: partId } });
+    // Removing the part puts it back in the warehouse
+    await this.prisma.$transaction(async (tx) => {
+      await this.stock.restorePart(tx, part, companyId);
+      await tx.serviceOrderPart.delete({ where: { id: partId } });
+    });
     return this.findOne(companyId, id);
+  }
+
+  /**
+   * Warehouse the part comes from: the chosen serial's or batch's own, the
+   * one picked in the form, otherwise the only warehouse that has the
+   * product. In stock in several and none picked = the user has to choose.
+   */
+  private async resolvePartLocation(
+    companyId: string,
+    product: { id: string; name: string },
+    dto: AddServicePartDto,
+  ): Promise<string | null> {
+    if (dto.inventorySerialId) {
+      const serial = await this.prisma.inventorySerial.findFirst({
+        where: { id: dto.inventorySerialId, companyId },
+        select: { locationId: true },
+      });
+      return serial?.locationId ?? null;
+    }
+    if (dto.inventoryBatchId) {
+      const batch = await this.prisma.inventoryBatch.findFirst({
+        where: { id: dto.inventoryBatchId, companyId },
+        select: { locationId: true },
+      });
+      return batch?.locationId ?? null;
+    }
+    if (dto.locationId) {
+      const location = await this.prisma.location.findFirst({
+        where: { id: dto.locationId, companyId },
+        select: { id: true },
+      });
+      if (!location) throw new NotFoundException('Складът не е намерен');
+      return location.id;
+    }
+    const stocked = await this.prisma.inventoryBatch.groupBy({
+      by: ['locationId'],
+      where: { companyId, productId: product.id, quantity: { gt: 0 } },
+    });
+    if (stocked.length > 1) {
+      throw new BadRequestException(
+        `"${product.name}" е наличен в няколко склада. Изберете от кой да се изпише.`,
+      );
+    }
+    return stocked[0]?.locationId ?? null;
   }
 
   /**
@@ -441,6 +504,7 @@ export class ServiceOrdersService {
       lastLandedCost: Prisma.Decimal | null;
     },
     dto: AddServicePartDto,
+    locationId: string | null,
   ): Promise<number> {
     const fallback = Number(
       product.lastLandedCost ?? product.purchasePrice ?? 0,
@@ -463,7 +527,12 @@ export class ServiceOrdersService {
     }
 
     const batches = await this.prisma.inventoryBatch.findMany({
-      where: { companyId, productId: product.id, quantity: { gt: 0 } },
+      where: {
+        companyId,
+        productId: product.id,
+        quantity: { gt: 0 },
+        ...(locationId && { locationId }),
+      },
       orderBy: { createdAt: 'asc' },
       select: { quantity: true, unitCost: true },
     });
@@ -486,8 +555,8 @@ export class ServiceOrdersService {
 
   /**
    * Paid repair: creates a draft sale with the repair's own parts and
-   * services at the prices recorded here. From then on the sale moves the
-   * stock (on confirmation) and is what gets invoiced and paid.
+   * services at the prices recorded here. The sale is what gets invoiced
+   * and paid; the parts stay taken out by the request.
    */
   async createSale(companyId: string, id: string, userId: string) {
     const order = await this.findOne(companyId, id);
@@ -497,13 +566,6 @@ export class ServiceOrdersService {
     if (hasActiveSale(order)) {
       throw new BadRequestException(
         `Заявката вече има продажба ${order.saleOrder?.orderNumber}`,
-      );
-    }
-    // The parts already left the warehouse with the repair; a sale would
-    // take them out a second time.
-    if (order.deliveredAt) {
-      throw new BadRequestException(
-        'Заявката е предадена и частите са изписани. Продажба се създава преди предаването.',
       );
     }
     const lines = order.parts.filter((p) => p.source === 'STOCK');
@@ -523,13 +585,24 @@ export class ServiceOrdersService {
       customerEmail: c.email || undefined,
       customerPhone: c.phone || undefined,
       notes: `Сервизна заявка ${order.orderNumber}`,
-      items: lines.map((p) => ({
-        productId: p.productId,
-        quantity: Number(p.quantity),
-        unitPrice: Number(p.unitPrice),
-        inventoryBatchId: p.inventoryBatchId || undefined,
-        inventorySerialId: p.inventorySerialId || undefined,
-      })),
+      items: lines.map((p) =>
+        p.stockDeducted
+          ? {
+              // Already out of the warehouse with the repair: the sale only
+              // bills it and never moves the stock.
+              productId: p.productId,
+              quantity: Number(p.quantity),
+              unitPrice: Number(p.unitPrice),
+              serviceOrderPartId: p.id,
+            }
+          : {
+              productId: p.productId,
+              quantity: Number(p.quantity),
+              unitPrice: Number(p.unitPrice),
+              inventoryBatchId: p.inventoryBatchId || undefined,
+              inventorySerialId: p.inventorySerialId || undefined,
+            },
+      ),
     });
 
     await this.prisma.serviceOrder.update({

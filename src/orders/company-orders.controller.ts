@@ -111,6 +111,8 @@ export class CompanyOrdersController {
         'Нямате право да добавяте материали от изписване към обект',
       );
     }
+    // Only "create sale" in a service request makes such lines
+    dto.items?.forEach((it) => (it.serviceOrderPartId = undefined));
     if (!canPrintGroups(user)) {
       dto.items?.forEach((it) => (it.printGroup = undefined));
     }

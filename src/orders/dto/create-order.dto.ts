@@ -68,6 +68,13 @@ export class CreateOrderItemDto {
   @IsOptional()
   siteIssueItemId?: string;
 
+  // Part of a service request, already taken out of the warehouse by the
+  // request. Set only by the service module when it creates the sale; the
+  // sales form just sends it back on edit.
+  @IsString()
+  @IsOptional()
+  serviceOrderPartId?: string;
+
   // Lines with the same text are printed on the invoice as one line with it.
   // Needs erp.invoiceSummaryLine; without it only existing groups are kept.
   @IsString()

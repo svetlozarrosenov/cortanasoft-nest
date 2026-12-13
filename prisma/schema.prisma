@@ -1409,6 +1409,7 @@ model Location {
   storageZones        StorageZone[]
   goodsReceipts       GoodsReceipt[]
   inventoryBatches    InventoryBatch[]
+  serviceOrderParts   ServiceOrderPart[]
   inventorySerials    InventorySerial[]
   orders              Order[]
   orderItems          OrderItem[]
@@ -1487,14 +1488,14 @@ model GoodsReceipt {
   // Директна доставка към клиент (drop-ship): доставката е за конкретна
   // продажба и при DELIVERED не създава партиди/серийни номера — вместо това
   // записва покупната цена в директните редове на поръчката (OrderItem.unitCost).
-  directDelivery   Boolean   @default(false)
-  orderId          String?
-  order            Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  directDelivery      Boolean   @default(false)
+  orderId             String?
+  order               Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
   // Кога заявката е изпратена на доставчика (само при directDelivery).
   // null = още е „заявка" (чака доставчик/цени); стъпка 2 от 3 в UI.
-  sentToSupplierAt DateTime?
+  sentToSupplierAt    DateTime?
   // Очаквана дата на товарене при доставчика (планиране; за всички доставки).
-  expectedShipDate DateTime?
+  expectedShipDate    DateTime?
   // Planned date for paying the supplier (planning only; does not change the
   // payment status). Shown only to roles that have the column.
   expectedPaymentDate DateTime?
@@ -2180,6 +2181,12 @@ model OrderItem {
   siteIssueItemId String?
   siteIssueItem   SiteIssueItem? @relation(fields: [siteIssueItemId], references: [id], onDelete: SetNull)
 
+  // Line taken from a service request part: the request took it out of the
+  // warehouse when the part was added, so the sale never moves stock for it
+  // (stockDeducted=false, not a backorder) and never puts it back.
+  serviceOrderPartId String?
+  serviceOrderPart   ServiceOrderPart? @relation(fields: [serviceOrderPartId], references: [id], onDelete: SetNull)
+
   // Lines with the same text here are printed on the invoice as one line
   // with that text (one per VAT rate). The sale, the stock and the reports
   // keep working with the real lines. Gate: erp.invoiceSummaryLine.
@@ -2198,6 +2205,7 @@ model OrderItem {
   @@index([inventoryBatchId])
   @@index([inventorySerialId])
   @@index([siteIssueItemId])
+  @@index([serviceOrderPartId])
   @@map("order_items")
 }
 
@@ -4429,17 +4437,17 @@ enum IssuedWarrantyStatus {
 
 // Гаранционен шаблон
 model WarrantyTemplate {
-  id           String               @id @default(cuid())
-  name         String // Име на гаранцията
-  type         WarrantyType         @default(STANDARD)
-  duration     Int // Числова продължителност
-  durationUnit WarrantyDurationUnit @default(MONTHS)
-  description  String?              @db.Text // Условия (rich text HTML)
-  isActive     Boolean              @default(true)
+  id                    String               @id @default(cuid())
+  name                  String // Име на гаранцията
+  type                  WarrantyType         @default(STANDARD)
+  duration              Int // Числова продължителност
+  durationUnit          WarrantyDurationUnit @default(MONTHS)
+  description           String?              @db.Text // Условия (rich text HTML)
+  isActive              Boolean              @default(true)
   // Whether the printed warranty card has a signature line for the customer
-  showCustomerSignature Boolean @default(true)
-  createdAt    DateTime             @default(now())
-  updatedAt    DateTime             @updatedAt
+  showCustomerSignature Boolean              @default(true)
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
 
   companyId String
   company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
@@ -4844,6 +4852,21 @@ model ServiceOrderPart {
   inventoryBatch    InventoryBatch?  @relation(fields: [inventoryBatchId], references: [id], onDelete: SetNull)
   inventorySerialId String?
   inventorySerial   InventorySerial? @relation(fields: [inventorySerialId], references: [id], onDelete: SetNull)
+
+  // The part leaves the warehouse when it is added to the request and comes
+  // back when it is removed. false = not taken out: a service, the
+  // customer's own part, or a part added before this rule (those are still
+  // taken out on hand-over). batchAllocations records which batches the
+  // quantity came from ([{ batchId, quantity }]) so removal restores them.
+  stockDeducted    Boolean @default(false)
+  batchAllocations Json?
+
+  // Warehouse the part is taken from. Asked for only when the product is in
+  // stock in more than one; otherwise it is the single one that has it.
+  locationId String?
+  location   Location? @relation(fields: [locationId], references: [id], onDelete: SetNull)
+
+  orderItems OrderItem[]
 
   createdAt DateTime @default(now())
 

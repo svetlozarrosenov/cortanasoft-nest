@@ -307,6 +307,90 @@ export class OrdersService {
     return lines;
   }
 
+  // Lines taken from a service request: the request has already taken the
+  // part out of the warehouse, so the sale only bills it. The line must be
+  // exactly that part (product and quantity), the request must not be billed
+  // by another open sale, and on edit only lines the sale already has are
+  // accepted — new ones come solely from "create sale" in the request.
+  private async resolveServicePartLines(
+    companyId: string,
+    items: CreateOrderDto['items'],
+    orderId?: string,
+  ) {
+    const lines = new Map<
+      string,
+      {
+        unitCost: number;
+        inventorySerialId: string | null;
+        locationId: string | null;
+      }
+    >();
+    const wanted = items.filter((it) => it.serviceOrderPartId);
+    if (wanted.length === 0) return lines;
+
+    const ids = wanted.map((it) => it.serviceOrderPartId!);
+    if (new Set(ids).size !== ids.length) {
+      throw new BadRequestException(
+        'Част от сервизна заявка може да е само на един ред',
+      );
+    }
+    if (orderId) {
+      const existing = await this.prisma.orderItem.findMany({
+        where: { orderId, serviceOrderPartId: { in: ids } },
+        select: { serviceOrderPartId: true },
+      });
+      if (existing.length !== ids.length) {
+        throw new BadRequestException(
+          'Части от сервизна заявка се добавят само от заявката',
+        );
+      }
+    }
+    const parts = await this.prisma.serviceOrderPart.findMany({
+      where: { id: { in: ids }, serviceOrder: { companyId } },
+      include: {
+        serviceOrder: {
+          select: {
+            orderNumber: true,
+            saleOrder: { select: { id: true, status: true } },
+          },
+        },
+      },
+    });
+    for (const item of wanted) {
+      const part = parts.find((p) => p.id === item.serviceOrderPartId);
+      if (!part || !part.stockDeducted) {
+        throw new BadRequestException(
+          'Частта от сервизната заявка не е намерена',
+        );
+      }
+      if (
+        part.productId !== item.productId ||
+        Number(part.quantity) !== Number(item.quantity)
+      ) {
+        throw new BadRequestException(
+          `Продуктът и количеството на част от сервизна заявка ${part.serviceOrder.orderNumber} се променят в заявката`,
+        );
+      }
+      const sale = part.serviceOrder.saleOrder;
+      if (
+        sale &&
+        sale.id !== orderId &&
+        !CLOSED_STATUSES.includes(sale.status)
+      ) {
+        throw new BadRequestException(
+          `Сервизна заявка ${part.serviceOrder.orderNumber} вече има друга продажба`,
+        );
+      }
+      lines.set(part.id, {
+        unitCost: Number(part.unitCost),
+        inventorySerialId: part.inventorySerialId,
+        // Warehouse the request took it from — kept on the sale for the record
+        locationId: part.locationId,
+      });
+    }
+    return lines;
+  }
+
   // Затворена продажба (анулирана/върната) освобождава материалите от обекта.
   // Преди да се отвори наново, те трябва още да са непродадени и невърнати.
   private async assertSiteLinesStillUnsold(
@@ -337,6 +421,35 @@ export class OrdersService {
     );
   }
 
+  // A closed sale frees the request to be billed by a new one. Before it is
+  // opened again its parts must still be on the request and not in another
+  // open sale.
+  private async assertServicePartsStillFree(
+    companyId: string,
+    order: {
+      id: string;
+      items: {
+        serviceOrderPartId: string | null;
+        productId: string;
+        quantity: Prisma.Decimal;
+      }[];
+    },
+  ) {
+    const items = order.items
+      .filter((it) => it.serviceOrderPartId)
+      .map((it) => ({
+        serviceOrderPartId: it.serviceOrderPartId!,
+        productId: it.productId,
+        quantity: Number(it.quantity),
+      }));
+    if (items.length === 0) return;
+    await this.resolveServicePartLines(
+      companyId,
+      items as CreateOrderDto['items'],
+      order.id,
+    );
+  }
+
   private calculateItemTotals(
     items: CreateOrderDto['items'],
     products: { id: string; name: string; vatRate: any }[],
@@ -348,6 +461,15 @@ export class OrdersService {
         unitCost: number;
         inventorySerialId: string | null;
         locationId: string;
+      }
+    > = new Map(),
+    // Lines from a service request (already checked): part id → cost, serial
+    servicePartLines: Map<
+      string,
+      {
+        unitCost: number;
+        inventorySerialId: string | null;
+        locationId: string | null;
       }
     > = new Map(),
   ) {
@@ -376,6 +498,31 @@ export class OrdersService {
       // stockDeducted=false от самото начало, за да няма какво да се
       // „възстановява" при cancel()/подмяна на редове.
       const directDelivery = item.directDelivery === true;
+
+      // Part of a service request: already out of the warehouse with the
+      // repair, so no batch/location and stockDeducted=false (nothing to
+      // deduct or restore). Serial and cost come from the part.
+      const servicePart = item.serviceOrderPartId
+        ? servicePartLines.get(item.serviceOrderPartId)
+        : undefined;
+      if (servicePart) {
+        return {
+          productId: item.productId,
+          description: item.description?.trim() || product?.name || '',
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          vatRate: itemVatRate,
+          discount: itemDiscount,
+          subtotal: itemSubtotal,
+          inventorySerialId: servicePart.inventorySerialId ?? undefined,
+          locationId: servicePart.locationId ?? undefined,
+          serviceOrderPartId: item.serviceOrderPartId,
+          unitCost: servicePart.unitCost,
+          directDelivery: false,
+          stockDeducted: false,
+          printGroup: item.printGroup?.trim() || null,
+        };
+      }
 
       // Ред от изписване към обект: стоката вече е излязла от склада, затова
       // няма партида/склад и stockDeducted=false (нищо за връщане). Серийният
@@ -575,6 +722,10 @@ export class OrdersService {
       dto.siteId,
       dto.items,
     );
+    const servicePartLines = await this.resolveServicePartLines(
+      companyId,
+      dto.items,
+    );
 
     // Calculate totals with proper rounding
     const { itemsData, subtotal } = this.calculateItemTotals(
@@ -582,6 +733,7 @@ export class OrdersService {
       products,
       defaultVatRate,
       siteIssueLines,
+      servicePartLines,
     );
 
     const shippingCost = dto.shippingCost ?? 0;
@@ -985,6 +1137,7 @@ export class OrdersService {
       batchAllocations: { none: {} },
       directDelivery: false, // директните редове не чакат наличност
       siteIssueItemId: null, // изписаното към обект вече е излязло от склада
+      serviceOrderPartId: null, // taken out by the service request
       product: { type: { not: 'SERVICE' } },
     };
     const orders = await this.prisma.order.findMany({
@@ -1364,6 +1517,7 @@ export class OrdersService {
       }
       if (order.status === 'RETURNED') {
         await this.assertSiteLinesStillUnsold(companyId, order);
+        await this.assertServicePartsStillFree(companyId, order);
       }
 
       const fromHeld = STOCK_HELD_STATUSES.includes(order.status);
@@ -1406,6 +1560,7 @@ export class OrdersService {
                 it.product &&
                 !it.directDelivery &&
                 !it.siteIssueItemId &&
+                !it.serviceOrderPartId &&
                 it.product.type !== 'SERVICE' &&
                 (it.product.type === 'SERIAL'
                   ? !it.inventorySerialId
@@ -1553,12 +1708,18 @@ export class OrdersService {
         dto.items,
         id,
       );
+      const servicePartLines = await this.resolveServicePartLines(
+        companyId,
+        dto.items,
+        id,
+      );
 
       const { itemsData, subtotal } = this.calculateItemTotals(
         dto.items,
         products,
         defaultVatRate,
         siteIssueLines,
+        servicePartLines,
       );
 
       const shippingCost = dto.shippingCost ?? Number(order.shippingCost);
@@ -1611,6 +1772,8 @@ export class OrdersService {
             await this.releaseSiteSerial(tx, companyId, oldItem);
             continue;
           }
+          // Service request part: the request holds the stock, not the sale
+          if (oldItem.serviceOrderPartId) continue;
           if (!oldItem.stockDeducted || oldItem.directDelivery) continue;
           const oldProduct = oldItem.product;
           if (!oldProduct || oldProduct.type === 'SERVICE') {
@@ -1948,6 +2111,7 @@ export class OrdersService {
         !product ||
         item.directDelivery ||
         item.siteIssueItemId ||
+        item.serviceOrderPartId ||
         product.type === 'SERVICE'
       ) {
         continue;
@@ -2070,6 +2234,7 @@ export class OrdersService {
           !product ||
           item.directDelivery ||
           item.siteIssueItemId ||
+          item.serviceOrderPartId ||
           product.type === 'SERVICE'
         ) {
           continue;
@@ -2226,6 +2391,16 @@ export class OrdersService {
     // Директна доставка: стоката не минава през наш склад — нищо за
     // изписване, редът не е и backorder (не се показва в „Чакащи").
     if (item.directDelivery) {
+      await tx.orderItem.update({
+        where: { id: item.id },
+        data: { stockDeducted: false },
+      });
+      return;
+    }
+
+    // Service request part: the request took it out when the part was added
+    // (the serial is already sold) — nothing to deduct, not a backorder.
+    if (item.serviceOrderPartId) {
       await tx.orderItem.update({
         where: { id: item.id },
         data: { stockDeducted: false },
@@ -2574,6 +2749,10 @@ export class OrdersService {
         continue;
       }
 
+      // Service request part: it stays taken out by the request; removing
+      // the part there is what puts it back.
+      if (item.serviceOrderPartId) continue;
+
       // Backorder items never had their stock decremented at confirm — nothing to restore.
       // Direct-delivery items never touch our stock at all.
       if (!item.stockDeducted || item.directDelivery) {
@@ -2643,6 +2822,7 @@ export class OrdersService {
       );
     }
     await this.assertSiteLinesStillUnsold(companyId, order);
+    await this.assertServicePartsStillFree(companyId, order);
 
     const result = await this.prisma.order.update({
       where: { id },
