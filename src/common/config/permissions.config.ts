@@ -1269,11 +1269,10 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
             key: 'companyPlansList',
             labelKey: 'modules.admin.companyPlansList',
             columns: [
-              { key: 'name', labelKey: 'common.name' },
               { key: 'company', labelKey: 'common.company' },
-              { key: 'amount', labelKey: 'modules.admin.amount' },
-              { key: 'billingCycle', labelKey: 'modules.admin.billingCycle' },
               { key: 'status', labelKey: 'common.status' },
+              { key: 'billingCycle', labelKey: 'modules.admin.billingCycle' },
+              { key: 'amount', labelKey: 'modules.admin.amount' },
               {
                 key: 'nextInvoiceDate',
                 labelKey: 'modules.admin.nextInvoiceDate',

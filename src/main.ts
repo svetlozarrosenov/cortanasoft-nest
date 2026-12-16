@@ -19,6 +19,9 @@ async function bootstrap() {
 
   const app = await NestFactory.create(AppModule, {
     logger: ['error', 'warn', 'log', 'debug'],
+    // Keeps the untouched request body next to the parsed one: the Stripe
+    // webhook signature is checked against the exact bytes Stripe sent
+    rawBody: true,
   });
 
   const isProduction = process.env.NODE_ENV === 'production';

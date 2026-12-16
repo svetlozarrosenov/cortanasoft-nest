@@ -108,9 +108,7 @@ async function cleanup() {
     await prisma.productionOrder.deleteMany({ where: { companyId: c.id } });
     await prisma.bOMItem.deleteMany({ where: { bom: { companyId: c.id } } });
     await prisma.billOfMaterial.deleteMany({ where: { companyId: c.id } });
-    await prisma.companyPlanInvoice.deleteMany({ where: { plan: { companyId: c.id } } });
-    await prisma.companyPlanItem.deleteMany({ where: { plan: { companyId: c.id } } });
-    await prisma.companyPlan.deleteMany({ where: { companyId: c.id } });
+    await prisma.cortanaPlan.deleteMany({ where: { tenantCompanyId: c.id } });
     await prisma.invoiceItem.deleteMany({ where: { invoice: { companyId: c.id } } });
     await prisma.invoice.deleteMany({ where: { companyId: c.id } });
     await prisma.orderItem.deleteMany({ where: { order: { companyId: c.id } } });

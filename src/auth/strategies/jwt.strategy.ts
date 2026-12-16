@@ -38,6 +38,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: JwtPayload) {
+    // Tokens signed for another purpose (e.g. Google signup) carry no user id
+    // and must never work as an access token.
+    if (!payload?.sub || (payload as { purpose?: string }).purpose) {
+      throw new UnauthorizedException();
+    }
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       include: {

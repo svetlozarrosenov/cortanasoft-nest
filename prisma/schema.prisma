@@ -35,7 +35,6 @@ model Currency {
   proformas         Proforma[] // Проформи в тази валута
   offers            Offer[] // Оферти в тази валута
   deals             Deal[] // Сделки в тази валута
-  companyPlans      CompanyPlan[] // Планове в тази валута
   expenses          Expense[] // Разходи в тази валута
   payments          Payment[] // Плащания в тази валута
 
@@ -202,6 +201,14 @@ model Company {
   // Договори (шаблони + архив) — opt-in per company
   contractsEnabled Boolean @default(false)
 
+  // Self-registered company on a trial (Регистрация). false for every company
+  // created from Администрация. trialEndsAt is informational for now: nothing
+  // is locked when it passes. signupIndustry is the key picked at registration
+  // (signup.config.ts).
+  isTrial        Boolean   @default(false)
+  trialEndsAt    DateTime?
+  signupIndustry String?
+
   // Системни полета
   role      CompanyRole @default(CLIENT)
   isActive  Boolean     @default(true)
@@ -209,6 +216,7 @@ model Company {
   updatedAt DateTime    @updatedAt
 
   userCompanies                UserCompany[]
+  termsAcceptances             TermsAcceptance[]
   roles                        Role[]
   products                     Product[]
   productCategories            ProductCategory[]
@@ -241,7 +249,7 @@ model Company {
   chatRooms                    ChatRoom[]
   leaves                       Leave[]
   leaveBalances                LeaveBalance[]
-  companyPlans                 CompanyPlan[]
+  cortanaPlan                  CortanaPlan?                 @relation("CortanaPlanTenant")
   expenses                     Expense[]
   documents                    Document[]
   stockReceipts                StockReceipt[]
@@ -408,118 +416,167 @@ model IntegrationWebhookDelivery {
   @@map("integration_webhook_deliveries")
 }
 
-// Абонаментен план / Договор за компания
-model CompanyPlan {
-  id String @id @default(cuid())
+// ---- Cortana plans ---------------------------------------------------------
+// What a client company pays CortanaSoft for the system. Platform data: only
+// the main tenant (Company.role = OWNER) reads and manages it.
 
-  // Връзка с компанията
-  companyId String
-  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
-
-  // Име и описание на плана
-  name        String // Напр. "Основен пакет", "Premium план"
-  description String? @db.Text // Детайлно описание на договореностите
-
-  // Финансова информация
-  amount     Decimal   @db.Decimal(12, 2) // Месечна сума
-  currencyId String?
-  currency   Currency? @relation(fields: [currencyId], references: [id])
-
-  // Период на фактуриране
-  billingCycle      BillingCycle @default(MONTHLY) // Цикъл на плащане
-  billingDayOfMonth Int          @default(1) // Ден от месеца за фактуриране (1-28)
-
-  // Срок на договора
-  startDate DateTime // Начална дата на договора
-  endDate   DateTime? // Крайна дата (null = безсрочен)
-
-  // Детайли за фактурата
-  invoiceNotes String? @db.Text // Бележки които да се добавят към фактурата
-
-  // Елементи на плана (услуги/продукти включени)
-  items CompanyPlanItem[]
-
-  // Статус
-  status CompanyPlanStatus @default(ACTIVE)
-
-  // Автоматично фактуриране
-  autoInvoice     Boolean   @default(true) // Автоматично генериране на фактури
-  lastInvoiceDate DateTime? // Дата на последната генерирана фактура
-  nextInvoiceDate DateTime? // Дата на следващата фактура
-
-  // История на фактурите от този план
-  generatedInvoices CompanyPlanInvoice[]
-
-  // Одит
-  createdById String?
-  createdBy   User?    @relation("PlanCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  @@index([companyId])
-  @@index([status])
-  @@index([nextInvoiceDate])
-  @@map("company_plans")
+enum CortanaPlanStatus {
+  TRIAL // Trial period, nothing chosen yet
+  PENDING // The client chose a plan, the first payment has not arrived
+  ACTIVE // Paid
+  PAST_DUE // The payment for the current period is late
+  CANCELLED // Stopped
 }
 
-// Елемент от план (услуга/продукт)
-model CompanyPlanItem {
+enum CortanaPlanBilling {
+  MONTHLY
+  YEARLY
+}
+
+// How the client pays: by card (Stripe) or by bank transfer on an invoice
+enum CortanaPlanChannel {
+  CARD
+  BANK
+}
+
+// The price list, one row. Prices are per month, without VAT.
+model CortanaPlanPricing {
+  id                    String   @id @default("default")
+  basePrice             Decimal  @default(100) @db.Decimal(10, 2)
+  includedUsers         Int      @default(4)
+  extraUserPrice        Decimal  @default(30) @db.Decimal(10, 2)
+  // A module switched on outside the package chosen at registration
+  modulePrice           Decimal  @default(10) @db.Decimal(10, 2)
+  aiPrice               Decimal  @default(30) @db.Decimal(10, 2)
+  yearlyDiscountPercent Decimal  @default(10) @db.Decimal(5, 2)
+  updatedAt             DateTime @updatedAt
+
+  @@map("cortana_plan_pricing")
+}
+
+// Extras sold on top of the plan (integrations and the like), each with its
+// own monthly price. Adding a row here offers it to every client.
+model CortanaPlanAddon {
+  id           String   @id @default(cuid())
+  key          String   @unique
+  name         String
+  description  String?
+  monthlyPrice Decimal  @db.Decimal(10, 2)
+  isActive     Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("cortana_plan_addons")
+}
+
+model CortanaPlan {
   id String @id @default(cuid())
 
-  planId String
-  plan   CompanyPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  // The client company that uses the system
+  tenantCompanyId String  @unique
+  tenantCompany   Company @relation("CortanaPlanTenant", fields: [tenantCompanyId], references: [id], onDelete: Cascade)
 
-  description String // Описание на услугата/продукта
-  quantity    Decimal @default(1) @db.Decimal(12, 3)
-  unitPrice   Decimal @db.Decimal(12, 2) // Единична цена
-  vatRate     Decimal @default(20) @db.Decimal(5, 2) // ДДС ставка
-  total       Decimal @db.Decimal(12, 2) // Обща сума (quantity * unitPrice)
+  // The same client as a record in the main tenant's CRM (lead until the
+  // first payment, client after it). Sales for the plan go to this customer.
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
 
-  // Опционална връзка с продукт от каталога
-  productId String?
-  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  status  CortanaPlanStatus  @default(TRIAL)
+  billing CortanaPlanBilling @default(MONTHLY)
+  channel CortanaPlanChannel @default(CARD)
 
-  sortOrder Int @default(0) // Подредба
+  // What the client chose
+  users     Int      @default(4)
+  aiEnabled Boolean  @default(false)
+  addonKeys String[] @default([])
+
+  // true = the lines are written by hand (negotiated price) and are never
+  // recalculated from the price list
+  custom Boolean @default(false)
+
+  // Sum of the lines for one month, without VAT and before the yearly discount
+  monthlyTotal          Decimal @default(0) @db.Decimal(12, 2)
+  // Yearly discount in force for this plan (copied from the price list)
+  yearlyDiscountPercent Decimal @default(0) @db.Decimal(5, 2)
+
+  // The paid period; currentPeriodEnd is the date of the next payment
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  firstPaidAt        DateTime?
+  cancelledAt        DateTime?
+
+  // Filled when the plan is paid by card through Stripe
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+
+  notes String? @db.Text
+
+  lines  CortanaPlanLine[]
+  events CortanaPlanEvent[]
+  sales  CortanaPlanSale[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([planId])
-  @@map("company_plan_items")
+  @@index([status])
+  @@index([customerId])
+  @@map("cortana_plans")
 }
 
-// История на генерираните фактури от план
-model CompanyPlanInvoice {
-  id String @id @default(cuid())
-
+// One priced line of a plan, with the price in force when it was chosen
+model CortanaPlanLine {
+  id     String      @id @default(cuid())
   planId String
-  plan   CompanyPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  plan   CortanaPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
 
-  invoiceId String  @unique
-  invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  kind      String // BASE | USER | MODULE | AI | ADDON | CUSTOM
+  key       String? // module key or add-on key
+  name      String
+  quantity  Decimal @default(1) @db.Decimal(10, 2)
+  unitPrice Decimal @db.Decimal(10, 2) // per month, without VAT
+  sortOrder Int     @default(0)
 
-  billingPeriodStart DateTime // Начало на периода
-  billingPeriodEnd   DateTime // Край на периода
+  @@index([planId])
+  @@map("cortana_plan_lines")
+}
+
+// History: what was chosen, added, removed or paid, and when
+model CortanaPlanEvent {
+  id     String      @id @default(cuid())
+  planId String
+  plan   CortanaPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  type    String // CREATED | CHOSEN | ADDED | REMOVED | USERS | BILLING | PAID | STATUS | EDITED
+  message String
+  userId  String?
+
+  createdAt DateTime @default(now())
+
+  @@index([planId, createdAt(sort: Desc)])
+  @@map("cortana_plan_events")
+}
+
+// Link from a plan to an ordinary sale of the main tenant for one paid period.
+// The sale itself lives in orders; nothing of it is copied here.
+model CortanaPlanSale {
+  id     String      @id @default(cuid())
+  planId String
+  plan   CortanaPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  orderId String @unique
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  periodStart DateTime
+  periodEnd   DateTime
+
+  // The Stripe invoice this sale was made for; one sale per invoice
+  stripeInvoiceId String? @unique
 
   createdAt DateTime @default(now())
 
   @@index([planId])
-  @@map("company_plan_invoices")
-}
-
-enum BillingCycle {
-  MONTHLY // Месечно
-  QUARTERLY // Тримесечно
-  SEMI_ANNUALLY // Полугодишно
-  ANNUALLY // Годишно
-}
-
-enum CompanyPlanStatus {
-  DRAFT // Чернова
-  ACTIVE // Активен
-  PAUSED // Временно спрян
-  CANCELLED // Анулиран
-  EXPIRED // Изтекъл
+  @@map("cortana_plan_sales")
 }
 
 // Двуфакторна автентикация (TOTP, приложение като Google Authenticator):
@@ -556,6 +613,11 @@ model User {
   // Администрация (СВ Софт) — флагът никога не се приема от фирмен endpoint.
   loginEnabled Boolean @default(true)
 
+  // Google account id ("sub") of a user who registered with Google. Only such
+  // users may sign in with Google; an account created with a password stays
+  // password-only, so Google sign-in never bypasses an existing password or 2FA.
+  googleSub String? @unique
+
   // Двуфакторна автентикация — тайният ключ е шифрован (enc:v1:, secret-crypto.util)
   twoFactorMode       TwoFactorMode        @default(NOT_REQUIRED)
   twoFactorSecret     String?
@@ -564,6 +626,7 @@ model User {
   twoFactorChallenges TwoFactorChallenge[]
 
   userCompanies                 UserCompany[]
+  termsAcceptances              TermsAcceptance[]
   createdProducts               Product[]
   createdGoodsReceipts          GoodsReceipt[]          @relation("GoodsReceiptCreator")
   createdOrders                 Order[]                 @relation("OrderCreator")
@@ -573,7 +636,6 @@ model User {
   createdStockReceipts          StockReceipt[]          @relation("StockReceiptCreator")
   createdAcceptanceProtocols    AcceptanceProtocol[]    @relation("AcceptanceProtocolCreator")
   createdAscertainmentProtocols AscertainmentProtocol[] @relation("AscertainmentProtocolCreator")
-  createdPlans                  CompanyPlan[]           @relation("PlanCreator")
   createdCreditApplications     CreditApplication[]     @relation("CreditApplicationCreator")
   assignedCustomers             Customer[]              @relation("CustomerAssignee")
   assignedDeals                 Deal[]                  @relation("DealAssignee")
@@ -1304,7 +1366,6 @@ model Product {
   offerItems              OfferItem[]
   invoiceItems            InvoiceItem[]
   proformaItems           ProformaItem[]
-  companyPlanItems        CompanyPlanItem[] // Елементи от планове
   stockReceiptItems       StockReceiptItem[]
   acceptanceProtocolItems AcceptanceProtocolItem[]
 
@@ -1680,6 +1741,7 @@ model Customer {
   contracts              Contract[]
   customerCases          CustomerCase[]
   categoryLinks          CustomerCategoryLink[]
+  cortanaPlans           CortanaPlan[]
 
   @@unique([companyId, eik])
   @@index([companyId, type])
@@ -2111,6 +2173,7 @@ model Order {
   shipments           Shipment[]
   issuedWarranties    IssuedWarranty[]
   payments            Payment[]
+  cortanaPlanSale     CortanaPlanSale?
   serviceOrder        ServiceOrder?        @relation("ServiceOrderSale")
   creditApplication   CreditApplication?
   goodsReceipts       GoodsReceipt[] // директни доставки от доставчик за тази продажба
@@ -2633,7 +2696,6 @@ model Invoice {
   documents Document[]
 
   // Връзка с план (ако е генерирана от план)
-  companyPlanInvoice  CompanyPlanInvoice?
   stockReceipts       StockReceipt[]
   acceptanceProtocols AcceptanceProtocol[]
 
@@ -6340,4 +6402,31 @@ model FiscalJob {
   @@index([deviceId, status])
   @@index([companyId, createdAt])
   @@map("fiscal_jobs")
+}
+
+// Proof that a person accepted the terms when registering a company online:
+// who, for which company, which version of the documents, from where and when.
+// Rows are never updated; a new version of the terms adds a new row.
+model TermsAcceptance {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  // Version of the accepted documents (signup.config.ts TERMS_VERSION) and
+  // which documents it covered, e.g. ["terms", "privacy", "dpa"]
+  version   String
+  documents String[]
+
+  ipAddress String?
+  userAgent String?
+
+  acceptedAt DateTime @default(now())
+
+  @@index([companyId])
+  @@index([userId])
+  @@map("terms_acceptances")
 }

@@ -629,7 +629,12 @@ export class OrdersService {
     };
   }
 
-  async create(companyId: string, userId: string, dto: CreateOrderDto) {
+  // userId = null for a sale no person entered (e.g. a paid Stripe invoice)
+  async create(
+    companyId: string,
+    userId: string | null,
+    dto: CreateOrderDto,
+  ) {
     if (!dto.items || dto.items.length === 0) {
       throw new BadRequestException(ErrorMessages.orders.mustHaveItems);
     }

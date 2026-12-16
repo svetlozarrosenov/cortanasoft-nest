@@ -5,6 +5,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { PrismaModule } from './prisma/prisma.module';
 import { HrScopeModule } from './common/hr-scope/hr-scope.module';
 import { AuthModule } from './auth/auth.module';
+import { SignupModule } from './signup/signup.module';
 import { AdminModule } from './admin/admin.module';
 import { ProductsModule } from './products/products.module';
 import { SuppliersModule } from './suppliers/suppliers.module';
@@ -42,7 +43,7 @@ import { LeavesModule } from './leaves/leaves.module';
 import { PushNotificationsModule } from './push-notifications/push-notifications.module';
 import { DocumentAIModule } from './document-ai/document-ai.module';
 import { DemoRequestsModule } from './demo-requests/demo-requests.module';
-import { CompanyPlansModule } from './company-plans/company-plans.module';
+import { CortanaPlansModule } from './cortana-plans/cortana-plans.module';
 import { ErpAnalyticsModule } from './erp-analytics/erp-analytics.module';
 import { ExpensesModule } from './expenses/expenses.module';
 import { UploadsModule } from './uploads/uploads.module';
@@ -87,23 +88,27 @@ import { HealthModule } from './health/health.module';
       isGlobal: true,
       envFilePath: '.env',
     }),
-    ThrottlerModule.forRoot([
-      {
-        name: 'short',
-        ttl: 60000,
-        limit: 20,
-      },
-      {
-        name: 'long',
-        ttl: 600000,
-        limit: 100,
-      },
-    ]),
+    ThrottlerModule.forRoot({
+      errorMessage: 'Твърде много опити. Опитайте пак след няколко минути.',
+      throttlers: [
+        {
+          name: 'short',
+          ttl: 60000,
+          limit: 20,
+        },
+        {
+          name: 'long',
+          ttl: 600000,
+          limit: 100,
+        },
+      ],
+    }),
     ScheduleModule.forRoot(),
     PrismaModule,
     HrScopeModule,
     HealthModule,
     AuthModule,
+    SignupModule,
     AdminModule,
     ProductsModule,
     SuppliersModule,
@@ -141,7 +146,7 @@ import { HealthModule } from './health/health.module';
     PushNotificationsModule,
     DocumentAIModule,
     DemoRequestsModule,
-    CompanyPlansModule,
+    CortanaPlansModule,
     ErpAnalyticsModule,
     ExpensesModule,
     UploadsModule,

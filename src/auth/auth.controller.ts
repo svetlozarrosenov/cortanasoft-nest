@@ -14,6 +14,7 @@ import type { Request, Response } from 'express';
 import { ThrottlerGuard, Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
+import { GoogleSignInDto } from './dto/google-sign-in.dto';
 import { VerifyTwoFactorDto } from './dto/verify-two-factor.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
@@ -32,14 +33,8 @@ export class AuthController {
   ) {}
 
   @Post('login')
-  @UseGuards(ThrottlerGuard)
-  // Per real client IP (nginx sets X-Forwarded-For, trust proxy is on). Kept
-  // generous so an office behind one NAT IP isn't locked out during the morning
-  // login rush, while still throttling automated brute-force to a crawl.
-  @Throttle({
-    short: { limit: 15, ttl: 60000 },
-    long: { limit: 60, ttl: 600000 },
-  })
+  // No per-network request limit here: an office shares one address. Guessing
+  // is stopped by LoginProtectionService, per account and with a robot check.
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() loginDto: LoginDto,
@@ -49,7 +44,11 @@ export class AuthController {
     const trustedDeviceToken = (
       request.cookies as Record<string, string> | undefined
     )?.trusted_device;
-    const result = await this.authService.login(loginDto, trustedDeviceToken);
+    const result = await this.authService.login(
+      loginDto,
+      trustedDeviceToken,
+      request.ip,
+    );
 
     // Втора стъпка: без cookie, клиентът показва QR / поле за код
     if ('twoFactor' in result) {
@@ -68,13 +67,45 @@ export class AuthController {
     };
   }
 
+  // Client id for the Google button. Public by nature (it ships in the page).
+  @Get('google/config')
+  getGoogleConfig() {
+    return { clientId: this.authService.getGoogleClientId() };
+  }
+
+  // Sign in with Google: existing Google user → cookie; unknown email → signup token
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  async googleSignIn(
+    @Body() dto: GoogleSignInDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const trustedDeviceToken = (
+      request.cookies as Record<string, string> | undefined
+    )?.trusted_device;
+    const result = await this.authService.googleSignIn(
+      dto.credential,
+      trustedDeviceToken,
+    );
+
+    if ('signup' in result) {
+      return { success: true, signup: result.signup };
+    }
+    if ('twoFactor' in result) {
+      return { success: true, twoFactor: result.twoFactor };
+    }
+
+    response.cookie(
+      'access_token',
+      result.accessToken,
+      this.authService.getCookieOptions(result.rememberMe),
+    );
+    return { success: true, user: result.user };
+  }
+
   // Двуфакторна автентикация: код от приложението (и първо записване на ключа)
   @Post('2fa/verify')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({
-    short: { limit: 10, ttl: 60000 },
-    long: { limit: 30, ttl: 600000 },
-  })
   @HttpCode(HttpStatus.OK)
   async verifyTwoFactor(
     @Body() dto: VerifyTwoFactorDto,
@@ -82,7 +113,10 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const { user, accessToken, rememberMe, trustedDeviceToken } =
-      await this.authService.verifyTwoFactor(dto, request.get('user-agent'));
+      await this.authService.verifyTwoFactor(
+        dto,
+        request.get('user-agent'),
+      );
 
     response.cookie(
       'access_token',

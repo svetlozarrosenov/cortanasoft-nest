@@ -14,7 +14,8 @@ export class LoginDto {
 
   @TrimEnds()
   @IsString()
-  @MinLength(6)
+  // A password this short cannot be right; answered like any wrong one
+  @MinLength(6, { message: 'Грешен имейл или парола.' })
   password: string;
 
   @IsBoolean()
@@ -24,4 +25,9 @@ export class LoginDto {
   @IsBoolean()
   @IsOptional()
   acceptTerms?: boolean;
+
+  // "Not a robot" token; asked for only after a few wrong passwords
+  @IsString()
+  @IsOptional()
+  captchaToken?: string;
 }

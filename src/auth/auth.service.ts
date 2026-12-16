@@ -3,13 +3,22 @@ import {
   UnauthorizedException,
   NotFoundException,
   BadRequestException,
+  ConflictException,
+  ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
-import { randomBytes, createHash } from 'crypto';
+import {
+  randomBytes,
+  randomInt,
+  createHash,
+  createHmac,
+  timingSafeEqual,
+} from 'crypto';
 import { authenticator } from 'otplib';
+import { OAuth2Client } from 'google-auth-library';
 import * as QRCode from 'qrcode';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
@@ -17,6 +26,7 @@ import { normalizePermissions } from '../common/config/permissions.config';
 import { LoginDto } from './dto/login.dto';
 import { VerifyTwoFactorDto } from './dto/verify-two-factor.dto';
 import { JwtPayload } from './strategies/jwt.strategy';
+import { LoginProtectionService } from './login-protection.service';
 import {
   encryptSecret,
   decryptSecretIfNeeded,
@@ -30,6 +40,25 @@ const CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const CHALLENGE_MAX_ATTEMPTS = 5;
 export const TRUSTED_DEVICE_DAYS = 30;
 
+// Marks the short-lived token an unregistered Google user gets to finish signup.
+// The JWT strategy rejects it as an access token because it has no `sub`.
+export const GOOGLE_SIGNUP_PURPOSE = 'google-signup';
+
+export const EMAIL_SIGNUP_PURPOSE = 'email-signup';
+const EMAIL_SIGNUP_PENDING_PURPOSE = 'email-signup-pending';
+
+/**
+ * Who is registering: proven either by Google (googleSub) or by a code sent
+ * to the address (passwordHash of the password they chose).
+ */
+export interface SignupIdentity {
+  email: string;
+  firstName: string;
+  lastName: string;
+  googleSub?: string;
+  passwordHash?: string;
+}
+
 /** Незавършен вход: клиентът показва QR (при първо записване) и поле за код */
 export interface TwoFactorChallengeResult {
   twoFactor: {
@@ -40,6 +69,15 @@ export interface TwoFactorChallengeResult {
     /** Ключът за ръчно въвеждане в приложението (само при setup) */
     manualKey?: string;
   };
+}
+
+/** A copy of the user row without the password hash, which never leaves this service. */
+function withoutPassword<T extends { password: string }>(
+  user: T,
+): Omit<T, 'password'> {
+  const copy: Partial<T> = { ...user };
+  delete copy.password;
+  return copy as Omit<T, 'password'>;
 }
 
 const hashToken = (token: string) =>
@@ -59,6 +97,7 @@ export class AuthService {
     private jwtService: JwtService,
     private configService: ConfigService,
     private mailService: MailService,
+    private loginProtection: LoginProtectionService,
   ) {}
 
   async validateUser(email: string, password: string) {
@@ -104,7 +143,7 @@ export class AuthService {
       user.userCompanies.length === 0 ||
       !defaultUserCompany
     ) {
-      throw new UnauthorizedException('Invalid credentials');
+      throw new UnauthorizedException('Грешен имейл или парола.');
     }
 
     const { password: _, ...result } = user;
@@ -114,8 +153,13 @@ export class AuthService {
     };
   }
 
-  async login(loginDto: LoginDto, trustedDeviceToken?: string) {
-    const user = await this.validateUser(loginDto.email, loginDto.password);
+  async login(loginDto: LoginDto, trustedDeviceToken?: string, ip?: string) {
+    const user = await this.loginProtection.guard(
+      loginDto.email,
+      loginDto.captchaToken,
+      ip,
+      () => this.validateUser(loginDto.email, loginDto.password),
+    );
 
     // Двуфакторна автентикация: без ключ → QR за записване; с ключ → код,
     // освен ако устройството е запомнено (валидно trusted_device cookie).
@@ -129,6 +173,296 @@ export class AuthService {
     }
 
     return this.issueLogin(user, loginDto.rememberMe, loginDto.acceptTerms);
+  }
+
+  // ---- Sign in with Google -------------------------------------------------
+
+  /** Public OAuth client id for the Google button; null when not configured. */
+  getGoogleClientId(): string | null {
+    return this.configService.get<string>('GOOGLE_CLIENT_ID') || null;
+  }
+
+  /**
+   * Verifies a Google ID token (the "credential" the Google button returns).
+   * - A user registered with this Google account is signed in (2FA still applies).
+   * - An email that already has a password account is refused: Google sign-in
+   *   must never be a way around an existing password.
+   * - An unknown email gets a short-lived signup token to continue registration.
+   */
+  async googleSignIn(credential: string, trustedDeviceToken?: string) {
+    const clientId = this.getGoogleClientId();
+    if (!clientId) {
+      throw new ServiceUnavailableException('Входът с Google не е настроен.');
+    }
+
+    let payload: import('google-auth-library').TokenPayload | undefined;
+    try {
+      const ticket = await new OAuth2Client(clientId).verifyIdToken({
+        idToken: credential,
+        audience: clientId,
+      });
+      payload = ticket.getPayload();
+    } catch {
+      throw new UnauthorizedException('Невалиден вход с Google.');
+    }
+    if (!payload?.sub || !payload.email || !payload.email_verified) {
+      throw new UnauthorizedException('Невалиден вход с Google.');
+    }
+    const email = payload.email.toLowerCase();
+
+    const include = {
+      userCompanies: {
+        include: { company: { include: { currency: true } }, role: true },
+        orderBy: { isDefault: 'desc' as const },
+      },
+    };
+    let user = await this.prisma.user.findUnique({
+      where: { googleSub: payload.sub },
+      include,
+    });
+
+    // An account that already exists under this address: Google has verified
+    // that the person owns it, which is what a password reset proves too. The
+    // account's two-factor step below still applies.
+    if (!user) {
+      const existing = await this.prisma.user.findFirst({
+        where: { email: { equals: email, mode: 'insensitive' } },
+        select: { id: true, googleSub: true },
+      });
+      if (existing) {
+        if (existing.googleSub) {
+          throw new ConflictException(
+            'Този имейл е свързан с друг Google акаунт. Влезте с имейл и парола.',
+          );
+        }
+        user = await this.prisma.user.update({
+          where: { id: existing.id },
+          data: { googleSub: payload.sub },
+          include,
+        });
+      }
+    }
+
+    if (user) {
+      const defaultUserCompany =
+        user.userCompanies.find((uc) => uc.isDefault && uc.company.isActive) ||
+        user.userCompanies.find((uc) => uc.company.isActive);
+      if (!user.isActive || !user.loginEnabled || !defaultUserCompany) {
+        throw new UnauthorizedException('Акаунтът не е активен.');
+      }
+      const loginUser = { ...withoutPassword(user), defaultUserCompany };
+
+      if (loginUser.twoFactorMode !== 'NOT_REQUIRED') {
+        const trusted =
+          loginUser.twoFactorMode === 'REQUIRED' &&
+          (await this.isTrustedDevice(loginUser.id, trustedDeviceToken));
+        if (!trusted) {
+          return this.createTwoFactorChallenge(loginUser, {
+            rememberMe: true,
+          });
+        }
+      }
+      return this.issueLogin(loginUser, true);
+    }
+
+    const signupToken = this.jwtService.sign(
+      {
+        purpose: GOOGLE_SIGNUP_PURPOSE,
+        googleSub: payload.sub,
+        email,
+        firstName: payload.given_name ?? '',
+        lastName: payload.family_name ?? '',
+      },
+      { expiresIn: '30m' },
+    );
+    return {
+      signup: {
+        token: signupToken,
+        email,
+        firstName: payload.given_name ?? '',
+        lastName: payload.family_name ?? '',
+      },
+    };
+  }
+
+  /**
+   * Reads the token a not yet registered person got from googleSignIn() or
+   * verifyEmailSignup().
+   */
+  verifySignupToken(token: string): SignupIdentity {
+    const expired = 'Регистрацията е изтекла. Започнете отново.';
+    let payload: Partial<SignupIdentity> & { purpose?: string };
+    try {
+      payload = this.jwtService.verify(token);
+    } catch {
+      throw new UnauthorizedException(expired);
+    }
+    const base = {
+      email: payload.email ?? '',
+      firstName: payload.firstName ?? '',
+      lastName: payload.lastName ?? '',
+    };
+    if (!base.email) throw new UnauthorizedException(expired);
+    if (payload.purpose === GOOGLE_SIGNUP_PURPOSE && payload.googleSub) {
+      return { ...base, googleSub: payload.googleSub };
+    }
+    if (payload.purpose === EMAIL_SIGNUP_PURPOSE && payload.passwordHash) {
+      return { ...base, passwordHash: payload.passwordHash };
+    }
+    throw new UnauthorizedException(expired);
+  }
+
+  // ---- Registration with email and password --------------------------------
+
+  /** Keyed with the server secret, so the code cannot be guessed offline. */
+  private signupCodeMac(email: string, code: string): string {
+    const secret = this.configService.get<string>('JWT_SECRET') ?? '';
+    return createHmac('sha256', secret)
+      .update(`${email}:${code}`)
+      .digest('hex');
+  }
+
+  /**
+   * First step: a six-digit code goes to the address. Nothing is stored; the
+   * returned token carries what the second step needs.
+   */
+  async startEmailSignup(input: {
+    email: string;
+    password: string;
+    firstName: string;
+    lastName: string;
+  }) {
+    const email = input.email.trim().toLowerCase();
+    const existing = await this.prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictException('Този имейл вече има акаунт. Влезте.');
+    }
+
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const token = this.jwtService.sign(
+      {
+        purpose: EMAIL_SIGNUP_PENDING_PURPOSE,
+        email,
+        firstName: input.firstName.trim(),
+        lastName: input.lastName.trim(),
+        passwordHash: await bcrypt.hash(input.password, 10),
+        codeMac: this.signupCodeMac(email, code),
+      },
+      { expiresIn: '15m' },
+    );
+
+    try {
+      await this.mailService.send({
+        to: email,
+        subject: `${code} — код за регистрация в CortanaSoft`,
+        html: `<!DOCTYPE html>
+<html lang="bg">
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:40px 20px;background-color:#f4f4f5;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+    <table width="520" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:12px;overflow:hidden;">
+      <tr><td style="background:linear-gradient(135deg,#4f46e5,#7c3aed);padding:28px 40px;text-align:center;">
+        <h1 style="margin:0;color:#ffffff;font-size:24px;font-weight:700;">CortanaSoft</h1>
+      </td></tr>
+      <tr><td style="padding:32px 40px;color:#18181b;font-size:16px;line-height:1.5;">
+        <p style="margin:0 0 16px;">Въведете този код, за да продължите регистрацията:</p>
+        <p style="margin:0 0 16px;font-size:34px;font-weight:700;letter-spacing:8px;text-align:center;">${code}</p>
+        <p style="margin:0;color:#71717a;font-size:14px;">Кодът важи 15 минути. Ако не сте започвали регистрация, не правете нищо.</p>
+      </td></tr>
+    </table>
+  </td></tr></table>
+</body>
+</html>`,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Signup code email failed: ${(error as Error).message}`,
+      );
+      throw new ServiceUnavailableException(
+        'Не успяхме да изпратим кода. Опитайте пак след малко.',
+      );
+    }
+    return { token, email };
+  }
+
+  /** Second step: the code from the email turns into a signup token. */
+  verifyEmailSignup(token: string, code: string) {
+    const expired = 'Кодът е изтекъл. Поискайте нов.';
+    let payload: {
+      purpose?: string;
+      email?: string;
+      firstName?: string;
+      lastName?: string;
+      passwordHash?: string;
+      codeMac?: string;
+    };
+    try {
+      payload = this.jwtService.verify(token);
+    } catch {
+      throw new UnauthorizedException(expired);
+    }
+    if (
+      payload.purpose !== EMAIL_SIGNUP_PENDING_PURPOSE ||
+      !payload.email ||
+      !payload.passwordHash ||
+      !payload.codeMac
+    ) {
+      throw new UnauthorizedException(expired);
+    }
+    const expected = Buffer.from(payload.codeMac, 'hex');
+    const given = Buffer.from(this.signupCodeMac(payload.email, code), 'hex');
+    if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+      throw new UnauthorizedException('Грешен код.');
+    }
+
+    const identity = {
+      email: payload.email,
+      firstName: payload.firstName ?? '',
+      lastName: payload.lastName ?? '',
+    };
+    return {
+      signup: {
+        token: this.jwtService.sign(
+          {
+            purpose: EMAIL_SIGNUP_PURPOSE,
+            ...identity,
+            passwordHash: payload.passwordHash,
+          },
+          { expiresIn: '30m' },
+        ),
+        ...identity,
+      },
+    };
+  }
+
+  /**
+   * Session for a user the caller has already authenticated by other means
+   * (the end of the online registration). Never call with an id that comes
+   * from a request.
+   */
+  async issueLoginForUser(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        userCompanies: {
+          include: { company: { include: { currency: true } }, role: true },
+          orderBy: { isDefault: 'desc' },
+        },
+      },
+    });
+    const defaultUserCompany =
+      user?.userCompanies.find((uc) => uc.isDefault && uc.company.isActive) ||
+      user?.userCompanies.find((uc) => uc.company.isActive);
+    if (!user || !user.isActive || !user.loginEnabled || !defaultUserCompany) {
+      throw new UnauthorizedException('Акаунтът не е активен.');
+    }
+    return this.issueLogin(
+      { ...withoutPassword(user), defaultUserCompany },
+      true,
+    );
   }
 
   // ---- Двуфакторна автентикация -------------------------------------------
@@ -153,7 +487,7 @@ export class AuthService {
 
   private async createTwoFactorChallenge(
     user: { id: string; email: string; twoFactorMode: string },
-    loginDto: LoginDto,
+    loginDto: Pick<LoginDto, 'rememberMe' | 'acceptTerms'>,
   ): Promise<TwoFactorChallengeResult> {
     const setup = user.twoFactorMode === 'NOT_SETUP';
     const secret = setup ? authenticator.generateSecret() : null;
@@ -205,7 +539,7 @@ export class AuthService {
       challenge.expiresAt < new Date() ||
       challenge.attempts >= CHALLENGE_MAX_ATTEMPTS
     ) {
-      throw new UnauthorizedException('Invalid or expired code');
+      throw new UnauthorizedException('Грешен или изтекъл код.');
     }
 
     const user = await this.prisma.user.findUnique({
@@ -220,13 +554,8 @@ export class AuthService {
     const defaultUserCompany =
       user?.userCompanies.find((uc) => uc.isDefault && uc.company.isActive) ||
       user?.userCompanies.find((uc) => uc.company.isActive);
-    if (
-      !user ||
-      !user.isActive ||
-      !user.loginEnabled ||
-      !defaultUserCompany
-    ) {
-      throw new UnauthorizedException('Invalid credentials');
+    if (!user || !user.isActive || !user.loginEnabled || !defaultUserCompany) {
+      throw new UnauthorizedException('Грешен имейл или парола.');
     }
 
     const encrypted =
@@ -234,14 +563,14 @@ export class AuthService {
         ? challenge.pendingSecret
         : user.twoFactorSecret;
     const secret = encrypted ? decryptSecretIfNeeded(encrypted) : null;
-    const valid = !!secret && authenticator.check(dto.code, secret);
-    if (!valid) {
+    await this.loginProtection.guardCode(user.id, async () => {
+      if (secret && authenticator.check(dto.code, secret)) return;
       await this.prisma.twoFactorChallenge.update({
         where: { id: challenge.id },
         data: { attempts: { increment: 1 } },
       });
-      throw new UnauthorizedException('Invalid or expired code');
-    }
+      throw new UnauthorizedException('Грешен или изтекъл код.');
+    });
 
     // Първо записване: ключът става ключ на потребителя
     if (challenge.purpose === 'SETUP') {
@@ -378,11 +707,11 @@ export class AuthService {
     });
 
     if (!userCompany) {
-      throw new UnauthorizedException('User does not belong to this company');
+      throw new UnauthorizedException('Нямате достъп до тази фирма.');
     }
 
     if (!userCompany.company.isActive) {
-      throw new UnauthorizedException('Company is inactive');
+      throw new UnauthorizedException('Фирмата не е активна.');
     }
 
     const payload: JwtPayload = {
@@ -446,12 +775,12 @@ export class AuthService {
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
-      throw new NotFoundException('User not found');
+      throw new NotFoundException('Потребителят не е намерен.');
     }
 
     const isValid = await bcrypt.compare(currentPassword, user.password);
     if (!isValid) {
-      throw new BadRequestException('Current password is incorrect');
+      throw new BadRequestException('Текущата парола е грешна.');
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
@@ -624,6 +953,7 @@ export class AuthService {
         data: { usedAt: new Date() },
       }),
     ]);
+    this.loginProtection.clear(resetRecord.user.email);
 
     return { success: true };
   }

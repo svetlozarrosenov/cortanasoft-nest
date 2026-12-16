@@ -5,6 +5,8 @@ import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
+import { LoginProtectionService } from './login-protection.service';
+import { BotProtectionService } from '../bot-protection/bot-protection.service';
 import * as bcrypt from 'bcrypt';
 import { authenticator } from 'otplib';
 import { encryptSecret } from '../common/utils/secret-crypto.util';
@@ -61,6 +63,11 @@ describe('AuthService', () => {
         { provide: JwtService, useValue: mockJwtService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: MailService, useValue: { send: jest.fn() } },
+        LoginProtectionService,
+        {
+          provide: BotProtectionService,
+          useValue: { getSiteKey: () => null },
+        },
       ],
     }).compile();
     service = module.get<AuthService>(AuthService);

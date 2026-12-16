@@ -6,9 +6,12 @@ import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { ImpersonationService } from './impersonation.service';
+import { LoginProtectionService } from './login-protection.service';
+import { BotProtectionModule } from '../bot-protection/bot-protection.module';
 
 @Module({
   imports: [
+    BotProtectionModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -22,7 +25,12 @@ import { ImpersonationService } from './impersonation.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, ImpersonationService],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    ImpersonationService,
+    LoginProtectionService,
+  ],
   exports: [AuthService, ImpersonationService],
 })
 export class AuthModule {}
