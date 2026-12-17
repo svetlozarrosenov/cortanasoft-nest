@@ -9,6 +9,8 @@ import { ServiceProtocolsService } from './service-protocols.service';
 import { ServiceStockService } from './service-stock.service';
 import { CompanyServiceOrdersController } from './company-service-orders.controller';
 import { CompanyServiceAssetsController } from './company-service-assets.controller';
+import { ServiceContractsService } from './service-contracts.service';
+import { CompanyServiceContractsController } from './company-service-contracts.controller';
 import { UploadsModule } from '../uploads/uploads.module';
 import { OrdersModule } from '../orders/orders.module';
 
@@ -20,13 +22,18 @@ import { OrdersModule } from '../orders/orders.module';
     UploadsModule,
     OrdersModule,
   ],
-  controllers: [CompanyServiceOrdersController, CompanyServiceAssetsController],
+  controllers: [
+    CompanyServiceOrdersController,
+    CompanyServiceAssetsController,
+    CompanyServiceContractsController,
+  ],
   providers: [
     ServiceNumberingService,
     ServiceOrdersService,
     ServiceAssetsService,
     ServiceProtocolsService,
     ServiceStockService,
+    ServiceContractsService,
   ],
   exports: [ServiceOrdersService, ServiceAssetsService],
 })

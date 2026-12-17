@@ -2,11 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
-type Kind = 'order' | 'asset';
+type Kind = 'order' | 'asset' | 'contract';
 
 const PREFIX: Record<Kind, string> = {
   order: 'SRV',
   asset: 'ASSET',
+  contract: 'MNT',
 };
 
 @Injectable()
@@ -22,13 +23,23 @@ export class ServiceNumberingService {
     const year = new Date().getFullYear();
     const prefix = `${PREFIX[kind]}-${year}-`;
 
-    let last: { orderNumber?: string; assetNumber?: string } | null = null;
+    let last: {
+      orderNumber?: string;
+      assetNumber?: string;
+      contractNumber?: string;
+    } | null = null;
 
     if (kind === 'order') {
       last = await client.serviceOrder.findFirst({
         where: { companyId, orderNumber: { startsWith: prefix } },
         orderBy: { orderNumber: 'desc' },
         select: { orderNumber: true },
+      });
+    } else if (kind === 'contract') {
+      last = await client.serviceContract.findFirst({
+        where: { companyId, contractNumber: { startsWith: prefix } },
+        orderBy: { contractNumber: 'desc' },
+        select: { contractNumber: true },
       });
     } else {
       last = await client.serviceAsset.findFirst({
@@ -39,7 +50,7 @@ export class ServiceNumberingService {
     }
 
     const lastValue =
-      (last as any)?.orderNumber || (last as any)?.assetNumber || null;
+      last?.orderNumber || last?.assetNumber || last?.contractNumber || null;
 
     let nextNumber = 1;
     if (lastValue) {

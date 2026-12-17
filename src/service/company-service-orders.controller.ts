@@ -37,6 +37,7 @@ import {
   QueryServiceOrdersDto,
   ChangeServiceOrderStatusDto,
   AddServicePartDto,
+  UpdateVisitAssetDto,
 } from './dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
@@ -76,6 +77,22 @@ export class CompanyServiceOrdersController {
     return this.orders.findAll(companyId, query);
   }
 
+  // Is the item (or the customer) under a maintenance contract right now
+  @Get('contract-coverage')
+  @RequireView('service', 'orders')
+  async contractCoverage(
+    @Param('companyId') companyId: string,
+    @Query('assetId') assetId?: string,
+    @Query('customerId') customerId?: string,
+  ) {
+    return {
+      contract: await this.orders.contractCoverage(companyId, {
+        assetId,
+        customerId,
+      }),
+    };
+  }
+
   @Get(':id')
   @RequireView('service', 'orders')
   findOne(@Param('companyId') companyId: string, @Param('id') id: string) {
@@ -101,6 +118,18 @@ export class CompanyServiceOrdersController {
     @Body() dto: ChangeServiceOrderStatusDto,
   ) {
     return this.orders.changeStatus(companyId, id, user?.id, dto);
+  }
+
+  // One item of a maintenance visit: done, and what was found
+  @Patch(':id/visit-assets/:assetId')
+  @RequireEdit('service', 'orders')
+  updateVisitAsset(
+    @Param('companyId') companyId: string,
+    @Param('id') id: string,
+    @Param('assetId') assetId: string,
+    @Body() dto: UpdateVisitAssetDto,
+  ) {
+    return this.orders.updateVisitAsset(companyId, id, assetId, dto);
   }
 
   @Post(':id/parts')

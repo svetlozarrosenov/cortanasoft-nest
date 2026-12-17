@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ErrorMessages } from '../common/constants/error-messages';
@@ -138,6 +142,15 @@ export class ServiceAssetsService {
 
   async remove(companyId: string, id: string) {
     await this.findOne(companyId, id);
+    const inContract = await this.prisma.serviceContractAsset.findFirst({
+      where: { assetId: id, contract: { companyId, status: 'ACTIVE' } },
+      select: { contract: { select: { contractNumber: true } } },
+    });
+    if (inContract) {
+      throw new BadRequestException(
+        `Артикулът е в договор ${inContract.contract.contractNumber}. Махнете го първо от договора.`,
+      );
+    }
     return this.prisma.serviceAsset.delete({ where: { id } });
   }
 

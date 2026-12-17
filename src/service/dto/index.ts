@@ -6,3 +6,4 @@ export * from './add-part.dto';
 export * from './create-service-asset.dto';
 export * from './update-service-asset.dto';
 export * from './query-service-assets.dto';
+export * from './service-contract.dto';

@@ -1062,6 +1062,13 @@ export const PERMISSIONS_CONFIG: ModulePermission[] = [
         labelKey: 'modules.service.assets',
         actions: ['view', 'create', 'edit', 'delete'],
       },
+      {
+        // Maintenance contracts. Not `contracts`: that key is left in some
+        // roles from a removed page and would switch this one on for them.
+        key: 'maintenance',
+        labelKey: 'modules.service.maintenance.title',
+        actions: ['view', 'create', 'edit', 'delete'],
+      },
     ],
   },
   {

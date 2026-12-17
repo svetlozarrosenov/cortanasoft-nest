@@ -311,6 +311,7 @@ model Company {
   customerCategories    CustomerCategory[]
   customerCategoryLinks CustomerCategoryLink[]
   customerContacts      CustomerContact[]
+  serviceContracts      ServiceContract[]
 
   @@map("companies")
 }
@@ -670,9 +671,10 @@ model User {
   aiJobs                 AiJob[]
 
   // Казуси (клиентски тикети на фирмата)
-  createdCases  CustomerCase[] @relation("CaseCreator")
-  assignedCases CustomerCase[] @relation("CaseAssignee")
-  caseMessages  CaseMessage[]  @relation("CaseMessageAuthor")
+  createdCases            CustomerCase[]    @relation("CaseCreator")
+  assignedCases           CustomerCase[]    @relation("CaseAssignee")
+  caseMessages            CaseMessage[]     @relation("CaseMessageAuthor")
+  createdServiceContracts ServiceContract[] @relation("ServiceContractCreator")
 
   @@map("users")
 }
@@ -1326,6 +1328,7 @@ model Product {
   // Сервиз
   serviceOrderParts ServiceOrderPart[]
   serviceAssets     ServiceAsset[]
+  serviceContracts  ServiceContract[]
 
   @@unique([companyId, sku])
   @@unique([companyId, courierProvider])
@@ -1680,6 +1683,7 @@ model Customer {
   contracts              Contract[]
   customerCases          CustomerCase[]
   categoryLinks          CustomerCategoryLink[]
+  serviceContracts       ServiceContract[]
 
   @@unique([companyId, eik])
   @@index([companyId, type])
@@ -2115,6 +2119,7 @@ model Order {
   creditApplication   CreditApplication?
   goodsReceipts       GoodsReceipt[] // директни доставки от доставчик за тази продажба
   fiscalJobs          FiscalJob[]
+  serviceContractSale ServiceContractSale?
 
   @@unique([companyId, orderNumber])
   @@unique([companyId, externalId])
@@ -4752,13 +4757,153 @@ model ServiceAsset {
 
   serviceOrders ServiceOrder[]
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt      DateTime                    @default(now())
+  updatedAt      DateTime                    @updatedAt
+  contracts      ServiceContractAsset[]
+  contractVisits ServiceContractVisitAsset[]
 
   @@unique([companyId, assetNumber])
   @@index([companyId, customerId])
   @@index([companyId, serialNumber])
   @@map("service_assets")
+}
+
+// ─── Договори за поддръжка ─────────────────────────────────────────────
+// Периодични профилактики на уредите на един клиент. Опционално през правото
+// service.maintenance (старият ключ service.contracts е от премахнатия модул
+// и още стои в някои роли, затова не се ползва).
+
+enum ServiceContractStatus {
+  DRAFT
+  ACTIVE // Изтекъл = ACTIVE с endDate в миналото, смята се при четене
+  TERMINATED
+}
+
+// What the price of the contract is for
+enum ServiceContractBilling {
+  UPFRONT // the whole term
+  YEARLY // each contract year
+  PER_VISIT // each finished visit
+}
+
+enum ServiceVisitStatus {
+  PLANNED // also while its service request is being worked on
+  DONE // marked by hand; otherwise done = the request is ready or handed over
+  SKIPPED
+}
+
+model ServiceContract {
+  id             String                @id @default(cuid())
+  contractNumber String // MNT-2026-00001
+  status         ServiceContractStatus @default(DRAFT)
+
+  startDate        DateTime @db.Date
+  endDate          DateTime @db.Date
+  firstVisitMonth  DateTime @db.Date // always the 1st of the month
+  visitEveryMonths Int
+
+  billing   ServiceContractBilling @default(UPFRONT)
+  price     Decimal                @default(0) @db.Decimal(12, 2) // without VAT, per `billing`
+  // The service the sales of the contract are made with
+  productId String?
+  product   Product?               @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  tasks    String[] @default([]) // what each visit includes, as a checklist
+  excluded String?  @db.Text
+  notes    String?  @db.Text
+
+  activatedAt       DateTime?
+  terminatedAt      DateTime? @db.Date
+  terminationReason String?   @db.Text
+
+  // Renewal makes a new contract linked to the old one
+  renewedFromId String?          @unique
+  renewedFrom   ServiceContract? @relation("ServiceContractRenewal", fields: [renewedFromId], references: [id], onDelete: SetNull)
+  renewal       ServiceContract? @relation("ServiceContractRenewal")
+
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+
+  createdById String?
+  createdBy   User?   @relation("ServiceContractCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  assets ServiceContractAsset[]
+  visits ServiceContractVisit[]
+  sales  ServiceContractSale[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, contractNumber])
+  @@index([companyId, status, endDate])
+  @@index([customerId])
+  @@map("service_contracts")
+}
+
+model ServiceContractAsset {
+  contractId String
+  contract   ServiceContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  assetId    String
+  asset      ServiceAsset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  createdAt  DateTime        @default(now())
+
+  @@id([contractId, assetId])
+  @@index([assetId])
+  @@map("service_contract_assets")
+}
+
+model ServiceContractVisit {
+  id         String             @id @default(cuid())
+  dueMonth   DateTime           @db.Date // the 1st of the month
+  status     ServiceVisitStatus @default(PLANNED)
+  doneAt     DateTime?          @db.Date // when marked by hand
+  skipReason String?            @db.Text
+
+  contractId String
+  contract   ServiceContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  // The request the visit is carried out with
+  serviceOrderId String?       @unique
+  serviceOrder   ServiceOrder? @relation(fields: [serviceOrderId], references: [id], onDelete: SetNull)
+
+  assets ServiceContractVisitAsset[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([contractId, dueMonth])
+  @@index([status, dueMonth])
+  @@map("service_contract_visits")
+}
+
+// The items of one visit, copied from the contract when the request is opened
+model ServiceContractVisitAsset {
+  visitId String
+  visit   ServiceContractVisit @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  assetId String
+  asset   ServiceAsset         @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  done    Boolean              @default(false)
+  note    String?              @db.Text
+
+  @@id([visitId, assetId])
+  @@index([assetId])
+  @@map("service_contract_visit_assets")
+}
+
+// Which payment of the contract an ordinary sale covers
+model ServiceContractSale {
+  id         String          @id @default(cuid())
+  contractId String
+  contract   ServiceContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  chargeKey  String // "ALL", "Y1"…, "V:<visit id>"
+  orderId    String          @unique
+  order      Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt  DateTime        @default(now())
+
+  @@index([contractId])
+  @@map("service_contract_sales")
 }
 
 // Сервизна заявка
@@ -4818,9 +4963,10 @@ model ServiceOrder {
   acceptanceProtocols    AcceptanceProtocol[]
   ascertainmentProtocols AscertainmentProtocol[]
 
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
-  StockReceipt StockReceipt[]
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  StockReceipt  StockReceipt[]
+  contractVisit ServiceContractVisit?
 
   @@unique([companyId, orderNumber])
   @@index([companyId, status])

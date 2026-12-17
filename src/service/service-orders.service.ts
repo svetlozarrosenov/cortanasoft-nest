@@ -19,7 +19,9 @@ import {
   QueryServiceOrdersDto,
   ChangeServiceOrderStatusDto,
   AddServicePartDto,
+  UpdateVisitAssetDto,
 } from './dto';
+import { today } from './service-contracts.schedule';
 
 export const SERVICE_ATTACHMENT_KINDS = [
   'photo_in',
@@ -49,6 +51,37 @@ const ORDER_INCLUDE = {
   },
   saleOrder: {
     select: { id: true, orderNumber: true, status: true, total: true },
+  },
+  // Set when the request is a visit under a maintenance contract
+  contractVisit: {
+    select: {
+      id: true,
+      dueMonth: true,
+      contract: {
+        select: {
+          id: true,
+          contractNumber: true,
+          tasks: true,
+          excluded: true,
+        },
+      },
+      assets: {
+        select: {
+          assetId: true,
+          done: true,
+          note: true,
+          asset: {
+            select: {
+              id: true,
+              name: true,
+              assetNumber: true,
+              serialNumber: true,
+            },
+          },
+        },
+        orderBy: { asset: { name: 'asc' } },
+      },
+    },
   },
   attachments: {
     include: {
@@ -98,73 +131,83 @@ export class ServiceOrdersService {
     userId: string | undefined,
     dto: CreateServiceOrderDto,
   ) {
-    return this.prisma.$transaction(async (tx) => {
-      const customer = await tx.customer.findFirst({
-        where: { id: dto.customerId, companyId },
-      });
-      if (!customer) {
-        throw new NotFoundException(ErrorMessages.customers.notFound);
-      }
+    return this.prisma.$transaction((tx) =>
+      this.createInTx(tx, companyId, userId, dto),
+    );
+  }
 
-      let assetId = dto.assetId;
-      if (assetId) {
-        const asset = await tx.serviceAsset.findFirst({
-          where: { id: assetId, companyId },
-        });
-        if (!asset) throw new NotFoundException('Артикулът не е намерен');
-      } else if (dto.inventorySerialId) {
-        const asset = await this.assets.createFromSale(tx, companyId, {
-          inventorySerialId: dto.inventorySerialId,
-          customerId: dto.customerId,
-        });
-        assetId = asset?.id;
-      }
-
-      await this.assertTechnician(companyId, dto.technicianId, tx);
-
-      const receivedAt = dto.receivedAt ? new Date(dto.receivedAt) : new Date();
-      const warrantyEndAt = await this.resolveWarrantyEndAt(
-        tx,
-        companyId,
-        assetId,
-      );
-
-      const orderNumber =
-        dto.orderNumber || (await this.numbering.next('order', companyId, tx));
-
-      const order = await tx.serviceOrder.create({
-        data: {
-          companyId,
-          orderNumber,
-          priority: dto.priority || 'NORMAL',
-          receivedAt,
-          promisedAt: dto.promisedAt ? new Date(dto.promisedAt) : null,
-          warrantyEndAt,
-          customerComplaint: dto.customerComplaint,
-          accessories: dto.accessories,
-          cosmeticState: dto.cosmeticState,
-          declaredFault: dto.declaredFault,
-          internalNotes: dto.internalNotes,
-          customerId: dto.customerId,
-          assetId,
-          technicianId: dto.technicianId,
-          receivedById: userId,
-        },
-        include: ORDER_INCLUDE,
-      });
-
-      await tx.serviceOrderStatusHistory.create({
-        data: {
-          serviceOrderId: order.id,
-          fromStatus: null,
-          toStatus: 'NEW',
-          changedById: userId,
-          note: 'Заявката е приета',
-        },
-      });
-
-      return order;
+  /** For callers that create the request together with records of their own. */
+  async createInTx(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    userId: string | undefined,
+    dto: CreateServiceOrderDto,
+  ) {
+    const customer = await tx.customer.findFirst({
+      where: { id: dto.customerId, companyId },
     });
+    if (!customer) {
+      throw new NotFoundException(ErrorMessages.customers.notFound);
+    }
+
+    let assetId = dto.assetId;
+    if (assetId) {
+      const asset = await tx.serviceAsset.findFirst({
+        where: { id: assetId, companyId },
+      });
+      if (!asset) throw new NotFoundException('Артикулът не е намерен');
+    } else if (dto.inventorySerialId) {
+      const asset = await this.assets.createFromSale(tx, companyId, {
+        inventorySerialId: dto.inventorySerialId,
+        customerId: dto.customerId,
+      });
+      assetId = asset?.id;
+    }
+
+    await this.assertTechnician(companyId, dto.technicianId, tx);
+
+    const receivedAt = dto.receivedAt ? new Date(dto.receivedAt) : new Date();
+    const warrantyEndAt = await this.resolveWarrantyEndAt(
+      tx,
+      companyId,
+      assetId,
+    );
+
+    const orderNumber =
+      dto.orderNumber || (await this.numbering.next('order', companyId, tx));
+
+    const order = await tx.serviceOrder.create({
+      data: {
+        companyId,
+        orderNumber,
+        priority: dto.priority || 'NORMAL',
+        receivedAt,
+        promisedAt: dto.promisedAt ? new Date(dto.promisedAt) : null,
+        warrantyEndAt,
+        customerComplaint: dto.customerComplaint,
+        accessories: dto.accessories,
+        cosmeticState: dto.cosmeticState,
+        declaredFault: dto.declaredFault,
+        internalNotes: dto.internalNotes,
+        customerId: dto.customerId,
+        assetId,
+        technicianId: dto.technicianId,
+        receivedById: userId,
+      },
+      include: ORDER_INCLUDE,
+    });
+
+    await tx.serviceOrderStatusHistory.create({
+      data: {
+        serviceOrderId: order.id,
+        fromStatus: null,
+        toStatus: 'NEW',
+        changedById: userId,
+        note: 'Заявката е приета',
+      },
+    });
+
+    return order;
   }
 
   async findAll(companyId: string, query: QueryServiceOrdersDto) {
@@ -176,7 +219,17 @@ export class ServiceOrdersService {
     if (query.priority) where.priority = query.priority;
     if (query.technicianId) where.technicianId = query.technicianId;
     if (query.customerId) where.customerId = query.customerId;
-    if (query.assetId) where.assetId = query.assetId;
+    if (query.assetId) {
+      // Its own requests and the contract visits that covered it
+      where.AND = [
+        {
+          OR: [
+            { assetId: query.assetId },
+            { contractVisit: { assets: { some: { assetId: query.assetId } } } },
+          ],
+        },
+      ];
+    }
     if (query.dateFrom || query.dateTo) {
       where.receivedAt = {};
       if (query.dateFrom) where.receivedAt.gte = new Date(query.dateFrom);
@@ -221,6 +274,9 @@ export class ServiceOrdersService {
             where: { status: { not: 'CANCELLED' } },
             orderBy: { createdAt: 'desc' },
             select: { id: true, documentNumber: true, status: true },
+          },
+          contractVisit: {
+            select: { contract: { select: { contractNumber: true } } },
           },
           _count: { select: { parts: true, attachments: true } },
         },
@@ -358,6 +414,53 @@ export class ServiceOrdersService {
         `Заявката има продажба ${order.saleOrder?.orderNumber}. Промените по частите и услугите се правят в нея.`,
       );
     }
+  }
+
+  // ==================== Maintenance visit ====================
+
+  /** Ticks one item of a contract visit, or writes what was found on it. */
+  async updateVisitAsset(
+    companyId: string,
+    id: string,
+    assetId: string,
+    dto: UpdateVisitAssetDto,
+  ) {
+    const order = await this.findOne(companyId, id);
+    this.assertEditable(order);
+    const visit = order.contractVisit;
+    if (!visit?.assets.some((row) => row.assetId === assetId)) {
+      throw new NotFoundException('Артикулът не е в това посещение');
+    }
+    await this.prisma.serviceContractVisitAsset.update({
+      where: { visitId_assetId: { visitId: visit.id, assetId } },
+      data: {
+        done: dto.done,
+        note: dto.note === undefined ? undefined : dto.note.trim() || null,
+      },
+    });
+    return this.findOne(companyId, id);
+  }
+
+  /** The maintenance contract in force for an item, or for any item of a customer. */
+  async contractCoverage(
+    companyId: string,
+    query: { assetId?: string; customerId?: string },
+  ) {
+    if (!query.assetId && !query.customerId) return null;
+    const day = today();
+    return this.prisma.serviceContract.findFirst({
+      where: {
+        companyId,
+        status: 'ACTIVE',
+        startDate: { lte: day },
+        endDate: { gte: day },
+        ...(query.assetId
+          ? { assets: { some: { assetId: query.assetId } } }
+          : { customerId: query.customerId }),
+      },
+      orderBy: { endDate: 'desc' },
+      select: { id: true, contractNumber: true, endDate: true },
+    });
   }
 
   // ==================== Parts ====================

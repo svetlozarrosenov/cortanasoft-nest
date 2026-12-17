@@ -439,6 +439,7 @@ export class CustomersService {
       ascertainmentProtocols,
       stockReceipts,
       contracts,
+      maintenance,
       warranties,
       sites,
       due,
@@ -455,6 +456,7 @@ export class CustomersService {
       this.prisma.ascertainmentProtocol.count({ where: scope }),
       this.prisma.stockReceipt.count({ where: scope }),
       this.prisma.contract.count({ where: scope }),
+      this.prisma.serviceContract.count({ where: scope }),
       this.prisma.issuedWarranty.count({ where: scope }),
       this.prisma.site.count({ where: { ...scope, isActive: true } }),
       this.prisma.$queryRaw<Array<{ due: number; unpaidOrders: number }>>`
@@ -474,6 +476,7 @@ export class CustomersService {
       ascertainmentProtocols,
       stockReceipts,
       contracts,
+      maintenance,
       warranties,
       sites,
       due: Math.round((due[0]?.due ?? 0) * 100) / 100,
